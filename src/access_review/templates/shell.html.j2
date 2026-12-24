@@ -1,0 +1,31 @@
+{# One file. The language is chosen with two radio buttons and CSS; the script only opens the reader's own language first. #}
+{% set first = speakers[0] %}
+<!DOCTYPE html>
+<html lang="{{ first.language }}" dir="{{ first.direction }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{{ script_hash }}'; style-src 'unsafe-inline'; img-src data:; font-src data:">
+<meta name="referrer" content="no-referrer">
+<title>{{ titles[first.language] }}</title>
+<style>{{ fonts }}{{ style }}</style>
+</head>
+<body>
+{% if speakers|length > 1 %}
+{% for t in speakers %}
+<input class="switch" type="radio" name="language" id="show-{{ t.language }}"{% if loop.first %} checked{% endif %} aria-label="{{ t('language') }}">
+{% endfor %}
+<div class="languages">
+{% for t in speakers %}
+<label for="show-{{ t.language }}" lang="{{ t.language }}" dir="{{ t.direction }}">{{ t('language') }}</label>
+{% endfor %}
+</div>
+{% endif %}
+{% for t in speakers %}
+<main lang="{{ t.language }}" dir="{{ t.direction }}" data-title="{{ titles[t.language] }}">
+{% block content scoped %}{% endblock %}
+</main>
+{% endfor %}
+<script>{{ script }}</script>
+</body>
+</html>

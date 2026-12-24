@@ -1,0 +1,59 @@
+{% extends "shell.html.j2" %}
+{% from "parts.html.j2" import fact %}
+{% macro proof(t, items) %}
+{% for item in items %}
+<figure><figcaption>{{ t.words(item.title) }}</figcaption>
+{% if item.text is not none %}<pre dir="ltr">{{ hide(item.text)|trim }}</pre>{% else %}<img class="proof" src="{{ picture(item.picture) }}" alt="{{ t.words(item.title) }}">{% endif %}
+</figure>
+{% endfor %}
+{% endmacro %}
+{% block content %}
+<p class="dim">{{ found.target|code }}{{ t('comma') }}{{ t.whole(t.date(found.finished)) }}</p>
+<h1>{{ t.words(found.title) }}</h1>
+<p class="lead">{{ t.words(found.summary) }}</p>
+<p class="dim">{{ t('findings.counts', confirmed=found.confirmed|length, dismissed=found.dismissed|length) }}</p>
+
+<h2>{{ t('findings.confirmed') }}</h2>
+{% if not confirmed %}<p>{{ t('findings.none') }}</p>{% endif %}
+{% for finding in confirmed %}
+<section class="case-block">
+<div class="named"><h3>{{ finding.id|code }} {{ t.words(finding.title) }}</h3><span class="verdict severity-{{ finding.severity }}">{{ t('findings.severity.' ~ finding.severity) }}</span></div>
+<dl class="facts">
+{{ fact(t('findings.where'), finding.where|code) }}
+{{ fact(t('findings.score'), (finding.score ~ ' (' ~ finding.cvss ~ ')')|code) }}
+{{ fact(t('findings.impact'), t.words(finding.impact)) }}
+{{ fact(t('findings.fix'), t.words(finding.fix)) }}
+{% if finding.asvs %}{{ fact(t('findings.asvs'), finding.asvs|join(', ')|code) }}{% endif %}
+<div><dt>{{ t('findings.retest') }}</dt><dd>{{ t('findings.retest_state.' ~ finding.retest.state) }}{% if finding.retest.on %}{{ t('comma') }}{{ t.date(finding.retest.on) }}{% endif %}{% if finding.retest.note %}<br>{{ t.words(finding.retest.note) }}{% endif %}</dd></div>
+</dl>
+<h4>{{ t('findings.steps') }}</h4>
+<ol>{% for step in finding.steps %}<li>{{ t.words(step) }}</li>{% endfor %}</ol>
+<h4>{{ t('findings.evidence') }}</h4>
+{{ proof(t, finding.evidence) }}
+</section>
+{% endfor %}
+
+<h2>{{ t('dismissed.heading') }}</h2>
+{% if found.dismissed %}<p>{{ t('dismissed.help') }}</p>{% else %}<p>{{ t('findings.dismissed_none') }}</p>{% endif %}
+{% for item in found.dismissed %}
+<section class="observation">
+<p><b>{{ t('dismissed.seemed') }}</b></p><p>{{ t.words(item.seemed) }}</p>
+<p><b>{{ t('dismissed.because') }}</b></p><p>{{ t.words(item.because) }}</p>
+{{ proof(t, item.evidence) }}
+</section>
+{% endfor %}
+
+{% if found.scope %}
+<h2>{{ t('scope') }}</h2>
+{% for words in found.scope %}<p>{{ t.words(words) }}</p>{% endfor %}
+{% endif %}
+
+<h2>{{ t('run.heading') }}</h2>
+<dl class="facts">
+{{ fact(t('findings.target'), found.target|code) }}
+{{ fact(t('findings.authorization'), t.words(found.authorization)) }}
+{{ fact(t('findings.period'), t.date(found.begun) if found.begun == found.finished else (found.begun ~ ' / ' ~ found.finished)|code) }}
+{% if found.tools %}{{ fact(t('findings.tools'), found.tools|join(', ')|code) }}{% endif %}
+{{ fact(t('findings.tester'), found.prepared_by|code) }}
+</dl>
+{% endblock %}

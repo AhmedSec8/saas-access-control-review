@@ -1,0 +1,151 @@
+language: English
+direction: ltr
+date: "{day} {month} {year}"
+months: [January, February, March, April, May, June, July, August, September, October, November, December]
+comma: ", "
+
+verdict: {PASS: Passed, FAIL: Failed, INCONCLUSIVE: Inconclusive, NOT_RUN: Not run}
+
+review:
+  title: Access control review
+  about: "{name}, {date}"
+
+access:
+  heading: Did everyone stay within their permissions?
+  PASS: Yes. Everything outside a person’s permissions was refused, and nothing in the database changed because of it.
+  PASS_answers: Yes. Everything outside a person’s permissions was refused. The database was not read in this review, so this rests on the app’s answers.
+  OTHERWISE: Nothing outside a person’s permissions was carried out, but the app did not answer as expected. Details below.
+  OTHERWISE_answers: Going by the app’s answers nothing outside a person’s permissions succeeded, but they are not the expected ones. Details below.
+  FAIL: No. Something succeeded that should have been refused, or data reached somebody it does not belong to. Details below.
+  INCONCLUSIVE: Not decided, because part of the evidence is missing.
+  NOT_RUN: Not checked.
+work:
+  heading: Did permitted work go on as it should?
+  PASS: Yes. Every permitted operation was carried out, and only the intended records changed.
+  PASS_answers: Yes. Every permitted operation succeeded, going by the app’s answers.
+  FAIL: No. A permitted operation did not succeed, or changed more than it should. Details below.
+  INCONCLUSIVE: Not decided, because part of the evidence is missing.
+  NOT_RUN: Not checked.
+passed: "Checks passed: {passed} of {all}."
+passed_of:
+  matrix: " Table of permissions: {n}."
+  scenario: " Tests with several steps: {n}."
+  database: " Database alone: {n}."
+  screen: " On screen: {n}."
+
+problems:
+  step: "Step {number}: {note}"
+  heading: Problems
+  request: Request
+problem:
+  outcome: "Expected: {expected}. What happened: {actual}."
+  leaked: "The answer contained data that this person may not see: {objects}."
+  reveals_existence: The answer differs from the one for an identifier that does not exist, so it reveals that the record does.
+  not_shown: "The request succeeded, but the answer does not contain the data: {objects}."
+  counts: "Expected from the simultaneous requests: {expected}. What happened: {actual}."
+  unexpected: "An answer that has no place among the simultaneous requests: {actual}."
+  store: "What changed in the database: {actual}. Expected: {expected}."
+  other_company: "Data of another company changed that has nothing to do with the operation: {actual}."
+  not_compared: The answer could not be compared with the one for an identifier that does not exist, so it is not known whether it reveals the record.
+  never_worked: "Nothing that {who} did succeeded in the whole review, so this person may not have been signed in at all. Add something they are permitted to do."
+  never_reached: "Nobody who is permitted to reached this record after the attempt ({objects}), so there is no evidence that it was there."
+  not_reset: The data was not back at its start before this test.
+  silent_tables: "These tables did not return a single row in the whole review: {tables}. Seeing no change in them proves nothing."
+  nothing_to_find: There was nothing in the database to find, so an empty result proves nothing.
+  no_answer: "No answer that could be judged ({reason})."
+  store_not_read: The database could not be read, so it is not known whether anything changed.
+  fact: "{title}: {value}. Expected: {equals}."
+  database: "The database did not answer as it should: {value}."
+  missing_steps: The steps of this test were not completed.
+nothing: nothing
+changed: "{table} ({count})"
+
+outcome: {allowed: carried out, refused: refused, hidden: not found, conflict: not possible in this state, rejected: not accepted, signed_out: sign-in needed}
+count: {allowed: "{n} carried out", refused: "{n} refused", hidden: "{n} not found", conflict: "{n} in conflict", rejected: "{n} not accepted", signed_out: "{n} without a session"}
+
+matrix:
+  can: "Yes"
+  cannot: "No"
+  operation: Operation
+  help: Every line was checked for every person in each company. The small number is the server’s answer.
+  fresh: The data was put back to its start before every check.
+  legend:
+    allowed: "{codes}: carried out, and only the intended records changed."
+    allowed_answers: "{codes}: carried out, going by the app’s answer."
+    refused: "{codes}: refused, because the permission is missing."
+    hidden: "{codes}: answered “not found”."
+    hidden_same: "{codes}: answered “not found”, exactly like an identifier that really does not exist."
+    conflict: "{codes}: permitted, but the state of the record does not allow it."
+    rejected: "{codes}: the content of the request is not acceptable."
+    signed_out: "{codes}: no valid session."
+
+scenarios:
+  heading: Tests with several steps
+  help: "These show what a single request cannot: permissions that change during work, simultaneous operations and sessions that end."
+  after: Found in the database afterwards
+
+database:
+  heading: What the database prevents by itself
+  help: "These queries ran directly on the database with the server’s own login, without the app in between. If the server ever missed a check, this is the protection that remains."
+  refused: refused
+  nothing: no results
+  own_company: own company only
+
+screen: {save button: save button there, gone: gone, saved: saved, not_allowed: refused, unchanged: not changed, changed: changed, nothing: not seen}
+
+dismissed:
+  heading: Investigated and dismissed
+  help: These look like findings. Each has evidence showing that it is not one.
+  seemed: What it looked like
+  because: What it turned out to be
+  not_yet: "Not dismissed yet, because not every test it rests on has passed."
+
+asvs:
+  heading: Mapped to OWASP ASVS 5.0.0
+  help: The results apply to the operations checked in this report. They do not mean that the whole app meets the standard.
+  number: Item
+  level: Level
+  title: What it asks for
+  result: Result
+
+scope: What was checked
+
+run:
+  heading: About this review
+  app: App
+  local: running on the computer that did the review
+  time: Time
+  duration: Duration in seconds
+  seconds: "{n}"
+  machine: Computer
+  database: Database
+  policy: Policy file
+  policy_text: "{name}, version {version}"
+  hash: Policy fingerprint
+  id: Review ID
+  authorization: Authorization
+  controls: Test of the judge itself
+  controls_rules: "{changed} steps were judged again with an expectation that was made false on purpose. {noticed} were noticed."
+  controls_recordings: "In {changed} steps a foreign change was added to what had been recorded from the database. {noticed} were noticed."
+  tool: Review tool
+
+findings:
+  confirmed: Confirmed findings
+  none: This report has no confirmed findings.
+  dismissed_none: No dismissed findings were recorded.
+  counts: "Confirmed: {confirmed}, dismissed: {dismissed}"
+  target: Target
+  period: Time of the work
+  tester: Prepared by
+  authorization: Authorization
+  tools: Tools
+  severity: {none: No severity, low: Low, medium: Medium, high: High, critical: Critical}
+  where: Where
+  score: Severity
+  impact: Impact
+  evidence: Evidence
+  steps: How to verify
+  fix: Fix
+  asvs: ASVS items
+  retest: Retest
+  retest_state: {fixed: Fixed, still_there: Still there, not_retested: Not retested}

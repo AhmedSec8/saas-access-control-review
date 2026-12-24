@@ -1,0 +1,106 @@
+# Review an app of your own
+
+You need an app that runs on your computer, a few test accounts, and an hour to write down who may do what. The last part is the real work.
+
+Start from the example, which runs as it is:
+
+```sh
+git clone https://github.com/AhmedSec8/saas-access-control-review.git
+cd saas-access-control-review
+python examples/notes-app/app.py
+```
+
+and in a second window:
+
+```sh
+access-review run --policy examples/notes-app/policy.yaml
+```
+
+Then copy [`policy.yaml`](../examples/notes-app/policy.yaml) and change it part by part. A mistake in the file is reported with its place before anything is sent. Texts for the report are written as `{ar: ..., en: ...}`; one of the two languages is enough if you use it everywhere.
+
+## The parts
+
+**`outcomes`** says what your app's status codes mean. If it answers 403 where another would answer 404, write `hidden: [403]` and choose another code for `refused`, or change the expectations. One code cannot have two meanings. A code that is not listed is reported as "no answer that could be judged", never as passed.
+
+| | |
+|---|---|
+| `allowed` | carried out |
+| `refused` | exists, not permitted |
+| `hidden` | answered like something that does not exist |
+| `conflict` | permitted, but the state of the record does not allow it |
+| `rejected` | the request itself is not acceptable |
+| `signed_out` | no valid session |
+
+**`people`** are your test accounts and the companies (teams, customers, workspaces) they belong to. There are two ways to sign in:
+
+```yaml
+sign_in:                       # with a request; cookies are kept
+  method: POST
+  path: /login
+  body: {email: "{email}", password: "{password}"}
+  token: access_token          # only if the answer contains a bearer token under this name
+
+people:
+  ana:
+    name: Ana
+    companies: [red]
+    values: {email: ana@example.com, password: "${ANA_PASSWORD}"}
+  ben:                         # or with fixed headers
+    name: Ben
+    companies: [red]
+    headers: {Authorization: "Bearer ${BEN_TOKEN}"}
+```
+
+`${NAME}` is read from the environment. What people sign in with is never written to the results.
+
+Everybody needs at least one thing they are permitted to do somewhere in the policy. Otherwise their refusals prove nothing, because they may not have been signed in at all, and are reported as inconclusive.
+
+**`objects`** are the records the requests are about, named `company.something`. `company` is the company's identifier in your app, `id` the record's. `mark` is a text that only this record contains; it is searched for in every answer. Other values can be used in requests by their name.
+
+A step or row says `on: red.note` for a record and leaves `on` out, or names the company alone, for requests such as listing and creating. To ask for a record of another company under your own address, replace its identifier: `on: red.note, with: {id: "@blue.note"}`.
+
+**`operations`** are the requests. `{id}` and the like are filled in from the object, `{text}` is a new text each time and `{key}` a new identifier. `shows` lists the objects whose mark a successful answer must contain, so that an empty list does not count as success. `ends_session: true` belongs to signing out: the old session is then used once more on purpose.
+
+Whenever the app answers "not found", the review sends the same request three more times, twice with an identifier that does not exist, to see whether the answers differ. For a request that changes something this means three more attempts.
+
+**`matrix`** is the table: every row for every actor. `null` is somebody without a session. Those who have to be refused go first. A record that nobody permitted reaches afterwards may not have been there, and the refusals are then inconclusive.
+
+**`scenarios`** are steps on the same data. Each step has `as`, `do`, `on` and `expect`, or `together` with several calls that are sent at the same time and `counts` of what is expected:
+
+```yaml
+- together:
+    - {as: ana, do: pay, on: red.invoice}
+    - {as: ben, do: pay, on: red.invoice}
+  counts: {allowed: 1, conflict: 1}
+  note: {ar: عمليتا دفع معًا, en: Two payments together}
+```
+
+A scenario with `about: work` asks whether permitted work comes out right, and counts for the second question of the report instead of the first.
+
+**`reset`** is a request that puts your test data back. It is sent before every check. Without it, checks run on what the ones before left behind. If there is a `storage`, the review looks whether the data is really back.
+
+**`storage`** lets the review see what really changed, if your app uses PostgreSQL. Give it a login that can only read, and that row level security does not restrict. Each query returns three columns: a key that no other row has, the company, and the content. Rows that belong to no company, such as sessions, return `NULL` as the company.
+
+```yaml
+storage:
+  url: "${REVIEW_DATABASE_URL}"
+  tables:
+    notes: SELECT id, team_id, to_jsonb(n) FROM notes n
+```
+
+Then add to each operation how many rows a success changes: `changes: {notes: 1}`, or `shared_changes` for rows without a company. A scenario can read a number from the database at its end, under `facts`.
+
+**`investigated`**, **`requirements`** and **`scope`** are for the report. Each of the first two names the checks it rests on: `matrix`, `matrix.write` for one row, or the name of a scenario.
+
+## Other addresses
+
+A policy can name an address outside your computer only if it also says who allowed the review:
+
+```yaml
+base_url: https://staging.example.com
+authorization:
+  ar: وافق على المراجعة ... حتى ...
+  en: Approved by ... until ...
+```
+
+The text appears in the report. Use test accounts and test data: the review changes records.

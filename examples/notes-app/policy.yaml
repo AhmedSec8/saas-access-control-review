@@ -1,0 +1,77 @@
+# A policy for an app of your own. This one is complete and runs:
+#
+#     python examples/notes-app/app.py          # in one window
+#     access-review run --policy examples/notes-app/policy.yaml
+#
+# docs/OWN-APP.md explains every part.
+
+format: 1
+name: notes
+version: "1"
+title: {ar: خدمة الملاحظات, en: Notes service}
+base_url: http://127.0.0.1:8010
+
+outcomes:
+  allowed: [200]
+  refused: [403]
+  hidden: [404]
+  conflict: [409]
+  rejected: [400]
+  signed_out: [401]
+
+# Puts the app back to a known start before every check. Leave it out if yours has nothing like it.
+reset: {method: POST, path: /start-again}
+
+people:
+  # Secrets come from the environment: "Bearer ${ANA_TOKEN}". These tokens are part of the example and open nothing.
+  ana: {name: Ana, companies: [red], headers: {Authorization: Bearer token-of-ana}}
+  ben: {name: Ben, companies: [red], headers: {Authorization: Bearer token-of-ben}}
+  eva: {name: Eva, companies: [blue], headers: {Authorization: Bearer token-of-eva}}
+
+# What the requests are about. "mark" is a text that only this record contains: it must never reach the other team.
+objects:
+  red: {company: red}
+  red.note: {company: red, id: "1", mark: Red plan 7f3a}
+  blue: {company: blue}
+  blue.note: {company: blue, id: "2", mark: Blue plan c91e}
+
+operations:
+  list: {title: {ar: عرض الملاحظات, en: List the notes}, request: {method: GET, path: /notes}, shows: [note]}
+  read: {title: {ar: فتح ملاحظة, en: Open a note}, request: {method: GET, path: "/notes/{id}"}, shows: [self]}
+  write:
+    title: {ar: تعديل ملاحظة, en: Change a note}
+    request: {method: PUT, path: "/notes/{id}", body: {text: "{text}"}}
+  move:
+    title: {ar: نقل ملاحظة إلى فريق آخر, en: Move a note to another team}
+    request: {method: PUT, path: "/notes/{id}", body: {text: "{text}", team: blue}}
+
+matrix:
+  title: {ar: "من يستطيع أن يفعل ماذا؟", en: "Who can do what?"}
+  actors:
+    - {id: editor, title: {ar: محرر, en: Editor}}
+    - {id: reader, title: {ar: قارئ, en: Reader}}
+    - {id: outsider, title: {ar: محرر في الفريق الآخر, en: Editor of the other team}}
+    - {id: nobody, title: {ar: دون تسجيل دخول, en: Not signed in}}
+  companies:
+    red: {editor: ana, reader: ben, outsider: eva, nobody: null}
+  rows:
+    read: {do: read, on: note, expect: {editor: allowed, reader: allowed, outsider: hidden, nobody: signed_out}}
+    write: {do: write, on: note, expect: {editor: allowed, reader: refused, outsider: hidden, nobody: signed_out}}
+    move: {do: move, on: note, expect: {editor: rejected, reader: refused, outsider: hidden, nobody: signed_out}}
+
+scenarios:
+  own-list:
+    title: {ar: قائمة كل فريق, en: Each team’s list}
+    question: {ar: "هل تحتوي القائمة على ملاحظات فريق آخر؟", en: "Does a list contain notes of another team?"}
+    steps:
+      - {as: ana, do: list, on: red, expect: allowed, note: {ar: قائمة آنا, en: Ana’s list}}
+      - {as: eva, do: list, on: blue, expect: allowed, note: {ar: قائمة إيفا, en: Eva’s list}}
+
+requirements:
+  "8.2.2":
+    level: 1
+    title: {ar: الوصول إلى أي سجل يحتاج إلى صلاحية على السجل نفسه, en: Every record needs a permission for that record}
+    checked_by: [matrix, own-list]
+
+scope:
+  - {ar: فُحصت قراءة الملاحظات وتعديلها على هذا الحاسوب., en: Reading and changing notes were checked on this computer.}

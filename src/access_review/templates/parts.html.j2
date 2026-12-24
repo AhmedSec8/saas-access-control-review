@@ -1,0 +1,2 @@
+{% macro chip(t, verdict) %}<span class="verdict {{ verdict.value }}">{{ t('verdict.' ~ verdict.value) }}</span>{% endmacro %}
+{% macro fact(name, value) %}<div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>{% endmacro %}

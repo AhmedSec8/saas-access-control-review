@@ -1,0 +1,317 @@
+"""One HTML file from a finished run, in Arabic, English or both. It works offline and links to nothing."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from collections import Counter
+from collections.abc import Mapping
+from datetime import datetime
+from functools import cache
+from importlib.resources import files
+from typing import Any, Literal
+
+import yaml
+from jinja2 import Environment, PackageLoader, StrictUndefined
+from markupsafe import Markup, escape
+
+from .policy import Outcome, Part, Policy, PolicyError, Words, missing_text
+from .record import Case, Changes, Problem, Run, StepResult, Verdict, worst
+
+Language = Literal["ar", "en"]
+LANGUAGES: tuple[Language, ...] = ("ar", "en")
+
+
+@cache
+def texts(language: Language) -> dict[str, Any]:
+    data = yaml.safe_load(files(__package__).joinpath(f"texts/{language}.yaml").read_text("utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def code(value: object) -> Markup:
+    """Numbers, addresses and names that are read from left to right, also inside Arabic."""
+    return Markup('<bdi dir="ltr">{}</bdi>').format(value)
+
+
+def languages_of(source: Part, choice: str) -> tuple[Language, ...]:
+    """The languages of a report: the chosen one, or all in which the file is completely written."""
+    missing = {language: list(missing_text(source, language)) for language in LANGUAGES if choice in (language, "both")}
+    complete = tuple(language for language, places in missing.items() if not places)
+    if not complete:
+        told = [f"- {place}: no text in {'Arabic' if language == 'ar' else 'English'}" for language, places in missing.items() for place in places]
+        raise PolicyError("The file is not complete in any language for the report:\n" + "\n".join(told))
+    return complete
+
+
+class Speaker:
+    """Everything a template says in one language."""
+
+    def __init__(self, language: Language) -> None:
+        self.language = language
+        self.texts = texts(language)
+        self.direction = self.texts["direction"]
+
+    def __call__(self, key: str, **values: object) -> Markup:
+        found: Any = self.texts
+        for part in key.split("."):
+            found = found[part]
+        return Markup(escape(found)).format(**values)  # noqa: S704 - escaped
+
+    def words(self, words: Words) -> str:
+        return str(getattr(words, self.language))
+
+    def date(self, moment: datetime) -> str:
+        return str(self.texts["date"]).format(day=moment.day, month=self.texts["months"][moment.month - 1], year=moment.year)
+
+    @staticmethod
+    def whole(value: object) -> Markup:
+        """Kept on one line."""
+        return Markup('<span class="number">{}</span>').format(value)
+
+    def join(self, parts: list[Markup]) -> Markup:
+        return Markup(escape(self.texts["comma"])).join(parts)  # noqa: S704 - escaped
+
+
+class ReviewText(Speaker):
+    def __init__(self, language: Language, run: Run) -> None:
+        super().__init__(language)
+        self.run = run
+        self.policy: Policy = run.policy
+
+    def title_of(self, case: Case) -> Markup:
+        policy = self.policy
+        if case.kind == "scenario":
+            return escape(self.words(policy.scenarios[case.id].title))
+        if case.kind == "database":
+            return escape(self.words(policy.database[case.id].title))
+        if case.kind == "screen" and policy.screen:
+            return escape(self.words(policy.screen.title))
+        assert policy.matrix and case.row and case.actor and case.company
+        person = policy.matrix.companies[case.company][case.actor]
+        actor = next(self.words(actor.title) for actor in policy.matrix.actors if actor.id == case.actor)
+        who = Markup("{} ({})").format(actor, policy.people[person].name) if person else escape(actor)
+        return Markup("{}: {}").format(self.row_title(case.row), who)
+
+    def row_title(self, row: str) -> str:
+        assert self.policy.matrix
+        line = self.policy.matrix.rows[row]
+        return self.words(line.title or self.policy.operations[line.do].title)
+
+    def counts(self, counts: Mapping[Outcome, int] | Mapping[str, int]) -> Markup:
+        ordered = sorted(((Outcome(key), n) for key, n in counts.items()), key=lambda item: list(Outcome).index(item[0]))
+        return self.join([self(f"count.{outcome.value}", n=n) for outcome, n in ordered])
+
+    def step_result(self, step: StepResult) -> Markup:
+        seen = Counter(answer.outcome for answer in step.answers if answer.outcome)
+        if len(step.answers) > 1:
+            return self.counts(seen)
+        if not seen:
+            return Markup("")
+        return Markup("{} {}").format(self(f"outcome.{next(iter(seen)).value}"), code(step.answers[0].status))
+
+    def changes(self, changes: Changes) -> Markup:
+        parts = [self("changed", table=code(f"{company}.{table}"), count=n) for company, tables in changes.items() for table, n in tables.items()]
+        return self.join(parts) if parts else self("nothing")
+
+    def problem(self, problem: Problem) -> Markup:
+        values: dict[str, object] = dict(problem.values)
+        if problem.code in ("outcome", "unexpected"):
+            values = {key: self(f"outcome.{value}") for key, value in values.items()}
+        elif problem.code == "counts":
+            values = {key: self.counts(value) for key, value in problem.values.items()}
+        elif problem.code in ("store", "other_company"):
+            values = {key: self.changes(value) for key, value in problem.values.items()}
+        elif "objects" in values or "tables" in values:
+            values = {key: self.join([code(name) for name in value]) for key, value in problem.values.items()}
+        elif problem.code == "never_worked":
+            values = {"who": code(self.policy.people[problem.values["who"]].name)}
+        elif problem.code == "no_answer":
+            values = {"reason": code(problem.values["reason"])}
+        return self(f"problem.{problem.code}", **values)
+
+    def problems_of(self, case: Case) -> list[dict[str, Any]]:
+        """What went wrong, and at which request."""
+        found: list[dict[str, Any]] = []
+        scenario = self.policy.scenarios.get(case.id) if case.kind == "scenario" else None
+        for step in case.steps:
+            note = self.words(scenario.steps[step.number - 1].note) if scenario else None
+            told = [self.problem(problem) for problem in step.problems]
+            if told:
+                found.append({"note": note, "number": step.number, "problems": told, "answers": step.answers[:1] if len(step.answers) == 1 else []})
+        rest: list[Markup] = []
+        if scenario:
+            for fact in case.facts:
+                if fact.verdict is not Verdict.PASS:
+                    wanted = fact.at_least if fact.equals is None else fact.equals
+                    rest.append(self.fact(self.words(scenario.facts[fact.number - 1].title), fact.value, wanted))
+        if case.kind == "database" and case.observed != self.policy.database[case.id].expect:
+            rest.append(self("problem.database", value=self.observed(case)))
+        elif case.kind == "database" and self.policy.database[case.id].given and not case.given:
+            rest.append(self("problem.nothing_to_find"))
+        if case.kind == "screen" and self.policy.screen:
+            for name, on_screen in self.policy.screen.steps.items():
+                seen = case.screen.get(name)
+                if seen != on_screen.expect:
+                    rest.append(self.fact(self.words(on_screen.title), self.seen(seen), self.seen(on_screen.expect)))
+        if len(case.steps) < (len(scenario.steps) if scenario else 0 if case.kind == "screen" else 1):
+            rest.append(self("problem.missing_steps"))
+        if rest:
+            found.append({"note": None, "number": None, "problems": rest, "answers": []})
+        return found
+
+    def fact(self, title: str, value: object, wanted: object) -> Markup:
+        return self("problem.fact", title=title, value="?" if value is None else value, equals="?" if wanted is None else wanted)
+
+    def seen(self, value: str | None) -> Markup:
+        known = self.texts["screen"]
+        return self("screen.nothing") if value is None else escape(known[value]) if value in known else code(value)
+
+    def observed(self, case: Case) -> Markup:
+        if case.observed in ("refused", "nothing", "own_company"):
+            return self(f"database.{case.observed}")
+        return code(case.observed)
+
+
+# Proof that somebody got at something, whatever the step was about.
+REACHED = {"leaked", "reveals_existence", "other_company"}
+
+
+def _is_about_access(case: Case, policy: Policy) -> bool:
+    return case.kind != "scenario" or policy.scenarios[case.id].about == "access"
+
+
+def access_verdict(run: Run) -> Verdict:
+    """Everything that had to be refused, and everything that reached somebody it does not belong to."""
+    verdicts = []
+    for case in run.cases:
+        ours = _is_about_access(case, run.policy)
+        steps = [step.verdict for step in case.steps if ours and step.expected is not Outcome.ALLOWED and step.answers]
+        verdicts += steps
+        verdicts += [Verdict.FAIL for step in case.steps if any(problem.code in REACHED for problem in step.problems)]
+        if ours:
+            verdicts += [fact.verdict for fact in case.facts]
+            if case.kind in ("database", "screen") or (case.verdict is Verdict.INCONCLUSIVE and not case.steps):
+                verdicts.append(case.verdict)
+            elif case.kind == "scenario" and len(case.steps) < len(run.policy.scenarios[case.id].steps):
+                verdicts.append(Verdict.INCONCLUSIVE)
+    return worst(verdicts)
+
+
+def work_verdict(run: Run) -> Verdict:
+    """Everything that is permitted, and everything about work that has to come out right."""
+    verdicts = []
+    for case in run.cases:
+        work = case.kind == "scenario" and not _is_about_access(case, run.policy)
+        verdicts += [step.verdict for step in case.steps if step.answers and (work or step.expected is Outcome.ALLOWED)]
+        verdicts += [fact.verdict for fact in case.facts if work]
+        if work and len(case.steps) < len(run.policy.scenarios[case.id].steps):
+            verdicts.append(Verdict.INCONCLUSIVE)
+    return worst(verdicts)
+
+
+def only_another_answer(run: Run) -> bool:
+    """Whether everything that failed was refused all the same, for example with 404 where 403 was expected."""
+    for case in run.cases:
+        if not _is_about_access(case, run.policy):
+            continue
+        if case.kind in ("database", "screen") and case.verdict is not Verdict.PASS:
+            return False
+        if any(fact.verdict is not Verdict.PASS for fact in case.facts):
+            return False
+        for step in case.steps:
+            if step.expected is Outcome.ALLOWED and not any(problem.code in REACHED for problem in step.problems):
+                continue
+            if any(problem.code != "outcome" or problem.values["actual"] == "allowed" for problem in step.problems):
+                return False
+    return True
+
+
+def headline(run: Run, name: str, verdict: Verdict) -> str:
+    """Which sentence is true. Without a look at the database there is less to say."""
+    kind = verdict.value
+    if name == "access" and verdict is Verdict.FAIL and only_another_answer(run):
+        kind = "OTHERWISE"
+    return f"{name}.{kind}" if run.database or kind not in ("PASS", "OTHERWISE") else f"{name}.{kind}_answers"
+
+
+def legend(run: Run) -> list[tuple[str, str]]:
+    """What the status codes in the table mean in this run, as key of the text and codes."""
+    answers = [answer for case in run.cases if case.kind == "matrix" for step in case.steps for answer in step.answers]
+    found = []
+    for outcome in Outcome:
+        ours = [answer for answer in answers if answer.outcome is outcome]
+        if not ours:
+            continue
+        key = outcome.value
+        if outcome is Outcome.ALLOWED and (not run.database or run.verdict_of(["matrix"]) is not Verdict.PASS):
+            key = "allowed_answers"
+        if outcome is Outcome.HIDDEN and all(answer.like_unknown for answer in ours):
+            key = "hidden_same"
+        found.append((f"matrix.legend.{key}", "/".join(sorted({str(answer.status) for answer in ours}))))
+    return found
+
+
+def cells(run: Run, row: str) -> list[dict[str, Any]]:
+    """One cell for each actor. If the companies differ, the one that went wrong is shown."""
+    assert run.policy.matrix
+    found: list[dict[str, Any]] = []
+    for actor in run.policy.matrix.actors:
+        cases = [case for case in run.cases if case.kind == "matrix" and case.row == row and case.actor == actor.id]
+        if not cases:
+            found.append({"verdict": Verdict.NOT_RUN, "outcome": None, "status": None})
+            continue
+        shown = next((case for case in cases if case.verdict is not Verdict.PASS), cases[0])
+        answer = shown.steps[0].answers[0] if shown.steps and shown.steps[0].answers else None
+        verdict = worst([case.verdict for case in cases])
+        found.append({"verdict": verdict, "outcome": answer.outcome if answer else None, "status": answer.status if answer else None})
+    return found
+
+
+def fonts() -> Markup:
+    rules = []
+    for family, weight, name in (
+        ("IBM Plex Sans Arabic", 400, "IBMPlexSansArabic-Regular"),
+        ("IBM Plex Sans Arabic", 600, "IBMPlexSansArabic-SemiBold"),
+        ("IBM Plex Sans", 400, "IBMPlexSans-Regular-Latin1"),
+        ("IBM Plex Sans", 600, "IBMPlexSans-SemiBold-Latin1"),
+    ):
+        data = base64.b64encode(files(__package__).joinpath(f"fonts/{name}.woff2").read_bytes()).decode()
+        rules.append(f'@font-face{{font-family:"{family}";font-weight:{weight};src:url(data:font/woff2;base64,{data}) format("woff2")}}')
+    return Markup("".join(rules))  # noqa: S704 - only our own fonts
+
+
+SCRIPT = files(__package__).joinpath("templates/language.js").read_text("utf-8")
+
+
+def environment() -> Environment:
+    env = Environment(loader=PackageLoader("access_review"), autoescape=True, undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True)
+    env.filters["code"] = code
+    env.globals.update(
+        style=Markup(files(__package__).joinpath("templates/report.css").read_text("utf-8")),  # noqa: S704 - our own file
+        fonts=fonts(),
+        script=Markup(SCRIPT),  # noqa: S704 - our own file
+        script_hash=base64.b64encode(hashlib.sha256(SCRIPT.encode()).digest()).decode(),
+        Verdict=Verdict,
+        Outcome=Outcome,
+    )
+    return env
+
+
+def render(run: Run, languages: tuple[Language, ...] = LANGUAGES) -> str:
+    kinds = {kind: [case for case in run.cases if case.kind == kind] for kind in ("matrix", "scenario", "database", "screen")}
+    access, work = access_verdict(run), work_verdict(run)
+    template = environment().get_template("review.html.j2")
+    return template.render(
+        run=run,
+        policy=run.policy,
+        speakers=[ReviewText(language, run) for language in languages],
+        titles={language: texts(language)["review"]["title"] for language in languages},
+        started=datetime.fromisoformat(run.started_at),
+        answers=[("access", access, headline(run, "access", access)), ("work", work, headline(run, "work", work))],
+        passed=sum(case.verdict is Verdict.PASS for case in run.cases),
+        troubled=[case for case in run.cases if case.verdict in (Verdict.FAIL, Verdict.INCONCLUSIVE)],
+        kinds=kinds,
+        legend=legend(run),
+        cells=cells,
+    )

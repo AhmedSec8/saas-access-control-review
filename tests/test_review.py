@@ -1,0 +1,319 @@
+"""The whole way: a real app, a policy, a verdict. A policy that asks for something else than the app does must fail."""
+
+from __future__ import annotations
+
+import json
+import runpy
+import secrets
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import psycopg
+import pytest
+from psycopg import sql
+
+from access_review import policy as policies
+from access_review.connector import Connector, Objects, contains, fill, like
+from access_review.evaluate import judge
+from access_review.policy import Outcome, Policy, PolicyError
+from access_review.record import Verdict
+from access_review.report import access_verdict, render, work_verdict
+from access_review.runner import Runner, review
+from conftest import EXAMPLE, POLICY
+
+
+@pytest.fixture(scope="module")
+def notes() -> Iterator[Policy]:
+    """The notes service from the examples, on a free port, with its policy."""
+    server = runpy.run_path(str(EXAMPLE.with_name("app.py")))["serve"](0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    policy, _ = policies.load(EXAMPLE)
+    yield policy.model_copy(update={"base_url": f"http://127.0.0.1:{server.server_port}"})
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def changed(policy: Policy, change: Any) -> Policy:
+    data = policy.model_dump(by_alias=True, mode="json")
+    change(data)
+    return Policy.model_validate(data)
+
+
+def test_an_app_that_has_nothing_in_common_with_the_orders_desk(notes: Policy) -> None:
+    run = review(notes, "")
+    assert {case.verdict for case in run.cases} == {Verdict.PASS}
+    assert len(run.cases) == 13
+
+
+def test_a_report_does_not_claim_to_have_read_a_database(notes: Policy) -> None:
+    page = render(review(notes, ""), ("en",))
+    assert "The database was not read in this review" in page
+    assert "nothing in the database changed" not in page
+
+
+@pytest.mark.parametrize("row", ["read", "write"])
+@pytest.mark.parametrize("actor", ["reader", "outsider", "nobody"])
+def test_a_stricter_or_wider_rule_fails(notes: Policy, row: str, actor: str) -> None:
+    def other(data: dict[str, Any]) -> None:
+        expected = data["matrix"]["rows"][row]["expect"]
+        expected[actor] = "refused" if expected[actor] == "allowed" else "allowed"
+
+    run = review(changed(notes, other), "")
+    assert [case.id for case in run.cases if case.verdict is Verdict.FAIL] == [f"{row}/red/{actor}"]
+
+
+def test_refused_in_another_way_is_not_called_a_breach(notes: Policy) -> None:
+    """The policy expects 403 for the other team, the app answers 404. That is a difference, but nobody got anything."""
+    run = review(changed(notes, lambda d: d["matrix"]["rows"]["read"]["expect"].update(outsider="refused")), "")
+    page = render(run, ("en",))
+    assert access_verdict(run) is Verdict.FAIL
+    assert "nothing outside a person’s permissions succeeded" in page
+    assert "Something succeeded that should have been refused" not in page
+
+
+def test_text_of_the_other_team_is_a_leak(notes: Policy) -> None:
+    """The policy says that Eva belongs to neither team. What she gets from her own list then counts as leaked."""
+    run = review(changed(notes, lambda d: d["people"]["eva"].update(companies=[])), "")
+    problems = [problem.code for case in run.cases for step in case.steps for problem in step.problems]
+    assert problems == ["leaked"]
+    assert access_verdict(run) is Verdict.FAIL
+
+
+def test_an_app_that_is_not_there_is_not_a_pass(notes: Policy) -> None:
+    gone = notes.model_copy(update={"base_url": "http://127.0.0.1:9", "reset": None})
+    run = review(gone, "")
+    assert {case.verdict for case in run.cases} == {Verdict.INCONCLUSIVE}
+    assert access_verdict(run) is work_verdict(run) is Verdict.INCONCLUSIVE
+
+
+def test_the_stored_data_decides_and_not_only_the_answer() -> None:
+    """The app does what it should. The policy says that an edit adds a refund as well, and only the store can tell."""
+    policy, _ = policies.load(POLICY)
+    data = policy.model_dump(by_alias=True, mode="json")
+    data["operations"]["edit_order"]["changes"] = {"orders": 1, "events": 1, "refunds": 1}
+    data.update(scenarios={}, database={}, screen=None, investigated={}, requirements={})
+    data["matrix"]["rows"] = {name: data["matrix"]["rows"][name] for name in ("edit_draft", "list_orders")}
+    data["operations"] = {name: data["operations"][name] for name in ("edit_order", "list_orders")}
+    data["storage"]["tables"] = {name: data["storage"]["tables"][name] for name in ("orders", "events", "memberships")}
+    run = review(Policy.model_validate(data), "")
+    failed = {case.actor for case in run.cases if case.verdict is Verdict.FAIL}
+    assert failed == {"owner", "manager", "staff"}
+    assert {problem.code for case in run.cases for step in case.steps for problem in step.problems} == {"store"}
+
+
+def test_a_person_who_cannot_sign_in_stops_the_review(lab: Any) -> None:
+    policy, _ = policies.load(POLICY)
+    runner = Runner(policy, lab)
+    lab_values = lab.sign_in_values
+    runner.connector._people = {**lab_values, "omar": {**lab_values["omar"], "password": "wrong"}}
+    try:
+        with pytest.raises(PolicyError, match="Omar cannot sign in: HTTP 401"):
+            runner.connector.client("omar")
+    finally:
+        runner.close()
+
+
+# --- What would not be a review ---------------------------------------------------------------------------------------
+
+
+def verdicts(policy: Policy) -> dict[str, str]:
+    return {case.id: case.verdict.value for case in review(policy, "").cases}
+
+
+def test_somebody_who_was_never_signed_in_is_not_evidence(notes: Policy) -> None:
+    """Eva's token is wrong. That she is refused everywhere says nothing about permissions."""
+
+    def wrong(data: dict[str, Any]) -> None:
+        data["people"]["eva"]["headers"]["Authorization"] = "Bearer expired"
+        data["outcomes"].update(signed_out=[402], hidden=[404, 401])
+        for row in data["matrix"]["rows"].values():
+            row["expect"]["nobody"] = "hidden"
+        data["scenarios"]["own-list"]["steps"].pop()
+
+    found = verdicts(changed(notes, wrong))
+    assert found["read/red/outsider"] == "INCONCLUSIVE"
+    assert found["read/red/editor"] == "PASS"
+
+
+def test_a_record_that_is_not_there_is_not_evidence(notes: Policy) -> None:
+    def gone(data: dict[str, Any]) -> None:
+        data["objects"]["red.old"] = {"company": "red", "id": "77"}
+        data["matrix"]["rows"] = {
+            "old": {"do": "read", "on": "old", "expect": dict.fromkeys(["editor", "reader", "outsider"], "hidden") | {"nobody": "signed_out"}}
+        }
+        data["operations"] = {name: data["operations"][name] for name in ("read", "list")}
+        data["operations"]["read"]["shows"] = []
+
+    found = verdicts(changed(notes, gone))
+    assert found["old/red/outsider"] == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize(
+    ("mark", "text"),
+    [
+        ("خطة الفريق 7f3a", json.dumps({"hint": "خطة الفريق 7f3a"})),  # JSON that escapes every Arabic letter
+        ('Plan "A" 7f3a', json.dumps({"hint": 'Plan "A" 7f3a'})),
+        ("Fish & Chips 7f3a", "<p>Fish &amp; Chips 7f3a</p>"),
+    ],
+)
+def test_a_leak_is_found_however_the_text_is_written(mark: str, text: str) -> None:
+    kind = "application/json" if text.startswith("{") else "text/html"
+    assert contains(httpx.Response(403, headers={"content-type": kind}, text=text), mark)
+    assert not contains(httpx.Response(403, headers={"content-type": kind}, text=text), "something else")
+
+
+def test_after_signing_out_the_old_session_is_really_used(monkeypatch: pytest.MonkeyPatch, lab: Any) -> None:
+    """The server's answer tells the browser to forget the cookie. The review sends it all the same."""
+    policy, _ = policies.load(POLICY)
+    runner = Runner(policy, lab)
+    sent: list[str | None] = []
+    send = httpx.Client.send
+
+    def listen(self: httpx.Client, request: httpx.Request, **more: Any) -> httpx.Response:
+        if request.url.path.endswith("/orders"):
+            sent.append(request.headers.get("cookie"))
+        return send(self, request, **more)
+
+    monkeypatch.setattr(httpx.Client, "send", listen)
+    try:
+        before = runner.connector.call("sara", "list_orders", "cedar", {}, 0)
+        assert runner.connector.call("sara", "sign_out", "cedar", {}, 0).outcome is Outcome.ALLOWED
+        after = runner.connector.call("sara", "list_orders", "cedar", {}, 0)
+    finally:
+        runner.close()
+    assert (before.outcome, after.outcome) == (Outcome.ALLOWED, Outcome.SIGNED_OUT)
+    assert sent[0] is not None
+    assert sent[0] == sent[1]
+
+
+# --- Every row level policy matters -------------------------------------------------------------------------------------
+
+
+def test_the_database_checks_would_notice_each_missing_policy(desk: Any) -> None:
+    """Each policy of the database is opened in turn, in the temporary database of this test. At least one check has to fail."""
+    said_twice = [
+        "memberships.manage WITH CHECK",  # the server may not write company_id, so a row that may be changed stays where it is
+        "orders.change WITH CHECK",  # a trigger checks the change of status as well
+    ]
+    policy, _ = policies.load(POLICY)
+    runner = Runner(policy, desk)
+    unnoticed = []
+    with psycopg.connect(desk.access.admin, autocommit=True) as admin:
+        query = "SELECT tablename, policyname, qual, with_check FROM pg_policies WHERE schemaname = 'app' ORDER BY 1, 2"
+        found = admin.execute(query).fetchall()
+        assert len(found) == 13
+        try:
+            for table, name, using, check in found:
+                change = sql.SQL("ALTER POLICY {} ON app.{}").format(sql.Identifier(name), sql.Identifier(table))
+                for part, value in (("USING", using), ("WITH CHECK", check)):
+                    if value is None:
+                        continue
+                    admin.execute(change + sql.SQL(f" {part} (true)"))
+                    cases = [runner._database_case(one) for one in policy.database]
+                    failed = [case for case in judge(cases, policy, []) if case.kind == "database" and case.verdict is Verdict.FAIL]
+                    if not failed:
+                        unnoticed.append(f"{table}.{name} {part}")
+                    admin.execute(change + sql.SQL(f" {part} ({value})"))
+        finally:
+            runner.close()
+    assert unnoticed == said_twice
+
+
+# --- The connector alone ----------------------------------------------------------------------------------------------
+
+
+def connector(notes: Policy, answer: Any) -> Connector:
+    made = Connector(notes, "http://127.0.0.1", Objects(notes.objects, {}), {})
+    made._clients["ana"] = httpx.Client(base_url="http://127.0.0.1", transport=httpx.MockTransport(answer))
+    return made
+
+
+@pytest.mark.parametrize(
+    ("body", "same"),
+    [
+        (lambda number: {"code": "not_found"}, True),
+        (lambda number: {"code": "not_found", "asked": number}, True),  # repeating the question is no difference
+        (lambda number: {"code": "E202"}, True),  # neither is a 2 that has nothing to do with note 2
+        (lambda number: {"code": "not_found", "request": secrets.token_hex(8)}, True),  # nor what is different every time
+        (lambda number: {"code": "not_found", "hint": "wrong team" if number == "2" else "no such note"}, False),
+        (lambda number: {"code": "not_found", "request": secrets.token_hex(8), "team": "blue" if number == "2" else "none"}, False),
+    ],
+)
+def test_a_hidden_record_is_compared_with_one_that_does_not_exist(notes: Policy, body: Any, same: bool) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json=body(request.url.path.rpartition("/")[2]))
+
+    made = connector(notes, answer)
+    seen = made.call("ana", "read", "blue.note", {}, 0)
+    made.close()
+    assert seen.outcome is Outcome.HIDDEN
+    assert (seen.compared, seen.like_unknown) == (True, same)
+
+
+def test_a_header_can_give_a_hidden_record_away(notes: Policy) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        headers = {"X-Reason": "other-team"} if request.url.path.endswith("/2") else {}
+        return httpx.Response(404, headers=headers, json={"code": "not_found"})
+
+    made = connector(notes, answer)
+    assert made.call("ana", "read", "blue.note", {}, 0).like_unknown is False
+    made.close()
+
+
+def test_a_comparison_that_breaks_off_is_no_result(notes: Policy) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if not request.url.path.endswith("/2"):
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(404, json={"code": "not_found"})
+
+    made = connector(notes, answer)
+    seen = made.call("ana", "read", "blue.note", {}, 0)
+    made.close()
+    assert (seen.compared, seen.like_unknown) == (True, None)
+
+
+def test_no_request_leaves_the_app(notes: Policy) -> None:
+    """The policy refuses such a path already. This is the last look before the person's token would be sent."""
+    made = connector(notes, lambda request: pytest.fail("sent"))
+    away = policies.Request.model_construct(method="GET", path="http://elsewhere.example/x", body=None)
+    with pytest.raises(PolicyError, match="would have left"):
+        made._request(made.client("ana"), away, {})
+    made.close()
+
+
+def test_an_answer_that_the_policy_does_not_know_is_not_judged(notes: Policy) -> None:
+    made = connector(notes, lambda request: httpx.Response(302, headers={"Location": "/sign-in"}))
+    seen = made.call("ana", "read", "red.note", {}, 0)
+    made.close()
+    assert (seen.status, seen.outcome) == (302, None)
+
+
+def test_values_keep_their_type() -> None:
+    assert fill({"version": "{version}", "text": "v{version}"}, {"version": 3}) == {"version": 3, "text": "v3"}
+    with pytest.raises(PolicyError, match="missing"):
+        fill("{missing}", {})
+
+
+@pytest.mark.parametrize("identifier", ["17", "8f14e45f-ceea-467f-ab12-0123456789ab", "ORD-7f3a", "s1"])
+def test_an_unknown_identifier_looks_like_a_real_one(identifier: str) -> None:
+    other = like(identifier)
+    assert len(other) >= 9
+    assert other != identifier
+    assert other.isdecimal() == identifier.isdecimal()
+    assert other.count("-") == identifier.count("-")
+
+
+def test_requests_do_not_leave_through_a_proxy(notes: Policy, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    assert {case.verdict for case in review(notes, "").cases} == {Verdict.PASS}
+
+
+def test_the_record_can_be_read_by_other_programs(run: Any, tmp_path: Path) -> None:
+    data = json.loads(run.text())
+    assert data["format"] == 1
+    assert {case["verdict"] for case in data["cases"]} == {"PASS"}

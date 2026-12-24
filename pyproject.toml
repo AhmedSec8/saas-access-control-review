@@ -1,0 +1,79 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "saas-access-control-review"
+version = "0.1.0"
+description = "Can one customer of a SaaS app reach another customer's data, or keep a right that was withdrawn? A repeatable access control review with a report in Arabic and English."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "AhmedSec8" }]
+keywords = ["access-control", "authorization", "multi-tenant", "row-level-security", "postgresql", "owasp-asvs", "security-testing"]
+classifiers = [
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = [
+    "argon2-cffi>=25.1",
+    "cvss>=3.6",
+    "fastapi>=0.115",
+    "fasteners>=0.19",
+    "httpx>=0.28",
+    "jinja2>=3.1.6",
+    "pixeltable-pgserver>=0.7.2",
+    "psycopg[binary,pool]>=3.2",
+    "pydantic>=2.10",
+    "pyyaml>=6.0.2",
+    "uvicorn>=0.34",
+]
+
+[project.optional-dependencies]
+browser = ["playwright>=1.50"]
+
+[dependency-groups]
+dev = ["mypy>=1.14", "playwright>=1.50", "pytest>=8.3", "ruff>=0.9", "types-PyYAML>=6.0.12"]
+
+[project.scripts]
+access-review = "access_review.cli:main"
+
+[project.urls]
+Source = "https://github.com/AhmedSec8/saas-access-control-review"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/access_review", "src/orders_desk"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+filterwarnings = ["error", "ignore:XDG_RUNTIME_DIR is not set"]
+
+[tool.ruff]
+line-length = 150
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PT", "C4", "PIE", "RET"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106", "S506", "S603", "S607"]
+
+"src/access_review/*" = ["S101", "PT018"]  # assert only tells the type checker what is known already
+"src/access_review/findings.py" = ["RUF012"]  # pydantic copies the defaults
+"src/orders_desk/api.py" = ["S608"]  # the only thing put into a query as text is a constant list of columns
+
+[tool.mypy]
+strict = true
+packages = ["access_review", "orders_desk"]
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["cvss", "cvss.*", "fasteners", "pixeltable_pgserver.*"]
+ignore_missing_imports = true
+implicit_reexport = true

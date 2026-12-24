@@ -1,0 +1,69 @@
+# Your findings, in your own words. Fill in every TODO, delete what you do not need, then run:
+#
+#     access-review findings THIS-FILE.yaml
+#
+# Write only what you saw and can show again. For a report in one language, delete the lines of the other one everywhere.
+# The usual forms of passwords, tokens, cookies and e-mail addresses are hidden in the evidence. Look before you share it.
+
+format: 1
+title:
+  ar: "TODO"
+  en: "TODO: Security test of ..."
+target: "TODO: name and version of the app, for example the commit or image you ran"
+authorization:
+  ar: "TODO"
+  en: "TODO: who allowed this and what was in scope. For a training app: it ran on my own computer"
+prepared_by: "TODO"
+begun: 2026-01-01  # TODO
+finished: 2026-01-01  # TODO
+tools: []
+summary:
+  ar: "TODO"
+  en: "TODO: two sentences for somebody who reads nothing else"
+
+confirmed:
+  - id: F1
+    title:
+      ar: "TODO"
+      en: "TODO: what is wrong, not how you found it"
+    where: "TODO: GET /path/{id}"
+    cvss: "TODO: the vector from https://www.first.org/cvss/calculator/4.0"
+    impact:
+      ar: "TODO"
+      en: "TODO: who can do what to whom"
+    steps:
+      - ar: "TODO"
+        en: "TODO"
+    evidence:
+      - title:
+          ar: "TODO"
+          en: "TODO: the request and its answer"
+        text: |
+          TODO: the smallest part that proves it
+      # - title: {ar: ..., en: ...}
+      #   picture: a-picture-next-to-this-file.png
+    fix:
+      ar: "TODO"
+      en: "TODO"
+    asvs: []  # such as "8.2.2"
+    retest:
+      state: not_retested  # or fixed or still_there, and then the day:
+      # on: 2026-01-02
+
+dismissed:
+  - seemed:
+      ar: "TODO"
+      en: "TODO: what made it look like a finding"
+    because:
+      ar: "TODO"
+      en: "TODO: what showed that it is not one"
+    evidence:
+      - title:
+          ar: "TODO"
+          en: "TODO"
+        text: |
+          TODO
+
+scope:
+  - ar: "TODO"
+    en: "TODO: what you tested, and what you did not"

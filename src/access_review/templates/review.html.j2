@@ -1,0 +1,167 @@
+{% extends "shell.html.j2" %}
+{% from "parts.html.j2" import chip, fact %}
+{% block content %}
+<p class="dim">{{ t('review.about', name=t.words(policy.title), date=t.whole(t.date(started))) }}</p>
+<h1>{{ t('review.title') }}</h1>
+
+<div class="answers">
+{% for name, verdict, sentence in answers %}
+<section class="answer">
+<div class="named"><h2>{{ t(name ~ '.heading') }}</h2>{{ chip(t, verdict) }}</div>
+<p class="lead">{{ t(sentence) }}</p>
+</section>
+{% endfor %}
+</div>
+<p class="dim">{{ t('passed', passed=passed, all=run.cases|length) }}{% for kind in ('matrix', 'scenario', 'database', 'screen') if kinds[kind] %}{{ t('passed_of.' ~ kind, n=kinds[kind]|length) }}{% endfor %}</p>
+
+{% if troubled %}
+<h2>{{ t('problems.heading') }}</h2>
+{% for case in troubled %}
+<section class="case-block">
+<div class="named"><h3>{{ t.title_of(case) }}</h3>{{ chip(t, case.verdict) }}</div>
+{% for part in t.problems_of(case) %}
+{% if part.note %}<p>{{ t('problems.step', number=part.number, note=part.note) }}</p>{% endif %}
+<ul>
+{% for problem in part.problems %}
+<li>{{ problem }}</li>
+{% endfor %}
+</ul>
+{% for answer in part.answers %}
+<pre dir="ltr">{{ answer.method }} {{ answer.path }}
+{% if answer.status %}HTTP {{ answer.status }}{% if answer.code %} {{ answer.code }}{% endif %}{% else %}{{ answer.error }}{% endif %}</pre>
+{% endfor %}
+{% endfor %}
+</section>
+{% endfor %}
+{% endif %}
+
+{% if policy.matrix %}
+<h2>{{ t.words(policy.matrix.title) }}</h2>
+<p>{{ t('matrix.help') }}{% if run.database and (policy.lab or policy.reset) %} {{ t('matrix.fresh') }}{% endif %}</p>
+<table class="matrix">
+<thead><tr><th>{{ t('matrix.operation') }}</th>{% for actor in policy.matrix.actors %}<th>{{ t.words(actor.title) }}</th>{% endfor %}</tr></thead>
+<tbody>
+{% for row in policy.matrix.rows %}
+<tr><th scope="row">{{ t.row_title(row) }}</th>
+{% for cell in cells(run, row) %}
+<td class="{% if cell.verdict.value != 'PASS' %}{{ cell.verdict.value }}{% elif cell.outcome == Outcome.ALLOWED %}can{% else %}cannot{% endif %}">{% if cell.outcome %}{{ t('matrix.can') if cell.outcome == Outcome.ALLOWED else t('matrix.cannot') }}{% else %}?{% endif %}<small>{{ cell.status or '' }}</small></td>
+{% endfor %}
+</tr>
+{% endfor %}
+</tbody>
+</table>
+<ul class="plain dim">
+{% for key, codes in legend %}
+<li>{{ t(key, codes=codes|code) }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+
+{% if kinds.scenario %}
+<h2>{{ t('scenarios.heading') }}</h2>
+<p>{{ t('scenarios.help') }}</p>
+{% if policy.people.values()|selectattr('about')|list %}
+<dl class="facts people">
+{% for person in policy.people.values() if person.about %}
+{{ fact(person.name|code, t.words(person.about)) }}
+{% endfor %}
+</dl>
+{% endif %}
+{% for case in kinds.scenario %}
+{% set scenario = policy.scenarios[case.id] %}
+<details class="case"{% if case.verdict.value != 'PASS' %} open{% endif %}>
+<summary><h3>{{ t.words(scenario.title) }}</h3>{{ chip(t, case.verdict) }}</summary>
+<div class="inside">
+<p>{{ t.words(scenario.question) }}</p>
+<ol class="steps">
+{% for step in case.steps %}
+<li><span>{{ t.words(scenario.steps[step.number - 1].note) }}</span> <span class="result{% if step.verdict.value == 'FAIL' %} lost{% endif %}">{{ t.step_result(step) }}</span></li>
+{% endfor %}
+</ol>
+{% if case.facts %}
+<h4>{{ t('scenarios.after') }}</h4>
+<ul class="steps">
+{% for fact in case.facts %}
+<li><span>{{ t.words(scenario.facts[fact.number - 1].title) }}</span> <span class="result{% if fact.verdict.value == 'FAIL' %} lost{% endif %}">{{ '?' if fact.value is none else fact.value }}</span></li>
+{% endfor %}
+</ul>
+{% endif %}
+</div>
+</details>
+{% endfor %}
+{% endif %}
+
+{% for case in kinds.screen %}
+<h2>{{ t.words(policy.screen.title) }}</h2>
+<div class="named"><p>{{ t.words(policy.screen.question) }}</p>{{ chip(t, case.verdict) }}</div>
+<ol class="steps">
+{% for name, step in policy.screen.steps.items() %}
+<li><span>{{ t.words(step.title) }}</span> <span class="result{% if name in case.screen and case.screen[name] != step.expect %} lost{% endif %}">{{ t.seen(case.screen.get(name)) }}</span></li>
+{% endfor %}
+</ol>
+<div class="pictures">
+{% for shot in run.shots if shot.language == t.language %}
+<figure><img src="data:image/png;base64,{{ shot.png }}" alt="{{ t.words(policy.screen.steps[shot.step].title) }}"><figcaption>{{ t.words(policy.screen.steps[shot.step].title) }}</figcaption></figure>
+{% endfor %}
+</div>
+{% endfor %}
+
+{% if kinds.database %}
+<h2>{{ t('database.heading') }}</h2>
+<p>{{ t('database.help') }}</p>
+<table class="list"><tbody>
+{% for case in kinds.database %}
+<tr><td>{{ t.words(policy.database[case.id].title) }}</td><td>{{ t.observed(case) }}</td><td>{{ chip(t, case.verdict) }}</td></tr>
+{% endfor %}
+</tbody></table>
+{% endif %}
+
+{% if policy.investigated %}
+<h2>{{ t('dismissed.heading') }}</h2>
+<p>{{ t('dismissed.help') }}</p>
+{% for item in policy.investigated.values() if run.verdict_of(item.checked_by).value != 'NOT_RUN' %}
+{% set done = run.verdict_of(item.checked_by).value == 'PASS' %}
+<section class="observation">
+<p><b>{{ t('dismissed.seemed') }}</b></p><p>{{ t.words(item.seemed) }}</p>
+<p><b>{{ t('dismissed.because') }}</b></p><p>{{ t.words(item.because) if done else t('dismissed.not_yet') }}</p>
+</section>
+{% endfor %}
+{% endif %}
+
+{% if policy.requirements %}
+<h2>{{ t('asvs.heading') }}</h2>
+<p>{{ t('asvs.help') }}</p>
+<table class="list">
+<thead><tr><th>{{ t('asvs.number') }}</th><th>{{ t('asvs.title') }}</th><th>{{ t('asvs.level') }}</th><th>{{ t('asvs.result') }}</th></tr></thead>
+<tbody>
+{% for number, item in policy.requirements.items() %}
+<tr><td class="number">{{ number|code }}</td><td>{{ t.words(item.title) }}</td><td>{{ item.level }}</td><td>{{ chip(t, run.verdict_of(item.checked_by)) }}</td></tr>
+{% endfor %}
+</tbody></table>
+{% endif %}
+
+{% if policy.scope %}
+<h2>{{ t('scope') }}</h2>
+{% for words in policy.scope %}
+<p>{{ t.words(words) }}</p>
+{% endfor %}
+{% endif %}
+
+<h2>{{ t('run.heading') }}</h2>
+<dl class="facts">
+{{ fact(t('run.app'), t('run.local') if run.target == 'local' else run.target|code) }}
+{% if policy.authorization %}{{ fact(t('run.authorization'), t.words(policy.authorization)) }}{% endif %}
+{{ fact(t('run.time'), started.strftime('%Y-%m-%d %H:%M %z')|code) }}
+{{ fact(t('run.duration'), t('run.seconds', n=run.seconds)) }}
+{{ fact(t('run.machine'), run.system|code) }}
+{% if run.database %}{{ fact(t('run.database'), run.database|code) }}{% endif %}
+{{ fact(t('run.policy'), t('run.policy_text', name=policy.name|code, version=policy.version)) }}
+{{ fact(t('run.hash'), run.policy_sha256[:16]|code) }}
+{{ fact(t('run.id'), run.id|code) }}
+{{ fact(t('run.tool'), ('access-review ' ~ run.tool)|code) }}
+{% if run.controls.rules_changed %}
+<div><dt>{{ t('run.controls') }}</dt><dd>{{ t('run.controls_rules', changed=run.controls.rules_changed, noticed=run.controls.rules_noticed) }}
+{% if run.controls.recordings_changed %}{{ t('run.controls_recordings', changed=run.controls.recordings_changed, noticed=run.controls.recordings_noticed) }}{% endif %}</dd></div>
+{% endif %}
+</dl>
+{% endblock %}

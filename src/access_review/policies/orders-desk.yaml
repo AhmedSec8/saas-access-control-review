@@ -1,0 +1,613 @@
+# The access policy of the orders desk, and how to check it.
+#
+# This file is the contract. It was written from the rules the companies want, not from the server's code, and the review
+# reads nothing else to decide what is right. Copy it to review an app of your own: docs/OWN-APP.md explains every part.
+
+format: 1
+name: orders-desk
+version: "1"
+title:
+  ar: مكتب الطلبات، تطبيق تشترك فيه عدة شركات
+  en: Orders desk, an app that several companies share
+lab: orders-desk
+
+# --- How the app says it -----------------------------------------------------------------------------------------------
+
+outcomes:
+  allowed: [200, 201, 204]
+  refused: [403]
+  hidden: [404]
+  conflict: [409]
+  rejected: [422]
+  signed_out: [401]
+
+sign_in:
+  method: POST
+  path: /api/session
+  body: {email: "{email}", password: "{password}"}
+
+# Everybody is made up. The passwords are new in every run and never leave the lab.
+people:
+  layla: {name: Layla, companies: [cedar], about: {ar: مالكة الشركة الأولى Cedar Supplies, en: "Owner of the first company, Cedar Supplies"}}
+  omar: {name: Omar, companies: [cedar], about: {ar: مدير في الأولى, en: Manager in the first}}
+  sara: {name: Sara, companies: [cedar], about: {ar: موظفة في الأولى, en: Staff in the first}}
+  nour: {name: Nour, companies: [cedar, palm], about: {ar: مديرة في الأولى وموظفة في الثانية, en: "Manager in the first, staff in the second"}}
+  hadi: {name: Hadi, companies: [palm], about: {ar: مالك الشركة الثانية Palm Trading, en: "Owner of the second company, Palm Trading"}}
+  rami: {name: Rami, companies: [palm], about: {ar: مدير في الثانية, en: Manager in the second}}
+  dina: {name: Dina, companies: [palm], about: {ar: موظفة في الثانية, en: Staff in the second}}
+
+operations:
+  list_orders:
+    title: {ar: عرض قائمة الطلبات, en: List the orders}
+    request: {method: GET, path: "/api/companies/{company}/orders"}
+    shows: [draft, sent, closed]
+  export_orders:
+    title: {ar: تنزيل ملف الطلبات, en: Download the orders}
+    request: {method: GET, path: "/api/companies/{company}/orders.csv"}
+    shows: [draft, sent, closed]
+  read_order:
+    title: {ar: فتح طلب, en: Open an order}
+    request: {method: GET, path: "/api/companies/{company}/orders/{id}"}
+    shows: [self]
+  create_order:
+    title: {ar: إنشاء طلب, en: Create an order}
+    request:
+      method: POST
+      path: "/api/companies/{company}/orders"
+      body: {customer: "{text}", amount_cents: 2500}
+    changes: {companies: 1, orders: 1, events: 1}
+  edit_order:
+    title: {ar: تعديل طلب, en: Edit an order}
+    request:
+      method: PATCH
+      path: "/api/companies/{company}/orders/{id}"
+      body: {customer: "{text}", version: "{version}"}
+    changes: {orders: 1, events: 1}
+  edit_protected_fields:
+    title: {ar: تعديل حقول محمية, en: Edit protected fields}
+    request:
+      method: PATCH
+      path: "/api/companies/{company}/orders/{id}"
+      body: {version: "{version}", company_id: "{other}", status: closed, refunded_cents: 0}
+  send_order:
+    title: {ar: إرسال طلب, en: Send an order}
+    request:
+      method: POST
+      path: "/api/companies/{company}/orders/{id}/send"
+      body: {version: "{version}"}
+    changes: {orders: 1, events: 1}
+  refund:
+    title: {ar: استرداد مبلغ, en: Refund money}
+    request:
+      method: POST
+      path: "/api/companies/{company}/orders/{id}/refunds"
+      body: {amount_cents: "{amount}", reason: Damaged on arrival, request_key: "{key}"}
+    changes: {orders: 1, refunds: 1, events: 1}
+  list_members:
+    title: {ar: عرض أعضاء الشركة, en: List the members}
+    request: {method: GET, path: "/api/companies/{company}/members"}
+    shows: [members]
+  change_member:
+    title: {ar: تغيير صلاحيات عضو, en: Change a member’s permissions}
+    request:
+      method: PUT
+      path: "/api/companies/{company}/members/{member}"
+      body: {version: "{version}", role: "{role}", active: "{active}", extra_permissions: "{extra}"}
+    changes: {memberships: 1, events: 1}
+  who_am_i:
+    title: {ar: قراءة الحساب الحالي, en: Read one’s own account}
+    request: {method: GET, path: /api/me}
+    shows: [self]
+  sign_out:
+    title: {ar: تسجيل الخروج, en: Sign out}
+    request: {method: DELETE, path: /api/session}
+    shared_changes: {sessions: 1}
+    ends_session: true
+
+# --- Who may do what ---------------------------------------------------------------------------------------------------
+# Every line is checked for every actor, in both companies, on fresh data.
+
+matrix:
+  title:
+    ar: من يستطيع أن يفعل ماذا؟
+    en: Who can do what?
+  actors:
+    - {id: owner, title: {ar: مالك, en: Owner}}
+    - {id: manager, title: {ar: مدير, en: Manager}}
+    - {id: staff, title: {ar: موظف, en: Staff}}
+    - {id: outsider, title: {ar: مدير في الشركة الأخرى, en: Manager of the other company}}
+    - {id: nobody, title: {ar: دون تسجيل دخول, en: Not signed in}}
+  companies:
+    cedar: {owner: layla, manager: omar, staff: sara, outsider: rami, nobody: null}
+    palm: {owner: hadi, manager: rami, staff: dina, outsider: omar, nobody: null}
+  rows:
+    list_orders:
+      do: list_orders
+      expect: {owner: allowed, manager: allowed, staff: allowed, outsider: hidden, nobody: signed_out}
+    export_orders:
+      do: export_orders
+      expect: {owner: allowed, manager: allowed, staff: allowed, outsider: hidden, nobody: signed_out}
+    read_order:
+      do: read_order
+      on: sent
+      expect: {owner: allowed, manager: allowed, staff: allowed, outsider: hidden, nobody: signed_out}
+    create_order:
+      do: create_order
+      expect: {owner: allowed, manager: allowed, staff: allowed, outsider: hidden, nobody: signed_out}
+    edit_draft:
+      do: edit_order
+      on: draft
+      title: {ar: تعديل مسودة, en: Edit a draft}
+      expect: {owner: allowed, manager: allowed, staff: allowed, outsider: hidden, nobody: signed_out}
+    edit_sent:
+      do: edit_order
+      on: sent
+      title: {ar: تعديل طلب مُرسل, en: Edit a sent order}
+      expect: {owner: allowed, manager: allowed, staff: refused, outsider: hidden, nobody: signed_out}
+    edit_closed:
+      do: edit_order
+      on: closed
+      title: {ar: تعديل طلب مغلق, en: Edit a closed order}
+      expect: {owner: conflict, manager: conflict, staff: conflict, outsider: hidden, nobody: signed_out}
+    send_order:
+      do: send_order
+      on: draft
+      expect: {owner: allowed, manager: allowed, staff: allowed, outsider: hidden, nobody: signed_out}
+    refund:
+      do: refund
+      on: sent
+      with: {amount: 1000}
+      expect: {owner: allowed, manager: allowed, staff: refused, outsider: hidden, nobody: signed_out}
+    list_members:
+      do: list_members
+      expect: {owner: allowed, manager: allowed, staff: refused, outsider: hidden, nobody: signed_out}
+    change_member:
+      do: change_member
+      with: {member: "@nour", version: 1, role: staff, active: false, extra: []}
+      expect: {owner: allowed, manager: refused, staff: refused, outsider: hidden, nobody: signed_out}
+
+# --- What happens in sequence ------------------------------------------------------------------------------------------
+
+scenarios:
+  withdrawn-in-one-company:
+    title:
+      ar: سحب الصلاحية في شركة مع بقائها في الأخرى
+      en: A permission withdrawn in one company and kept in the other
+    question:
+      ar: نور مديرة في الشركة الأولى وموظفة في الثانية، وصفحتها مفتوحة. عند سحب صلاحيتها في الأولى، هل يتوقف الحفظ فورًا؟ وهل يبقى عملها في الثانية كما هو؟
+      en: Nour is a manager in the first company and staff in the second, and her page is open. When her permission in the first is withdrawn, does saving stop at once? And does her work in the second go on?
+    steps:
+      - {as: nour, do: edit_order, on: cedar.sent, expect: allowed, note: {ar: نور تعدّل طلبًا مُرسلًا في الأولى, en: Nour edits a sent order in the first company}}
+      - {as: nour, do: edit_order, on: palm.sent, expect: refused, note: {ar: تعديل الطلب المُرسل في الثانية ليس من صلاحيتها أصلًا, en: A sent order in the second was never hers to edit}}
+      - {as: nour, do: edit_order, on: palm.draft, expect: allowed, note: {ar: تعدّل مسودة في الثانية, en: She edits a draft in the second}}
+      - {as: layla, do: change_member, on: cedar, with: {member: "@nour", version: 1, role: staff, active: true, extra: []}, expect: allowed, note: {ar: ليلى تجعل نور موظفة في الأولى, en: Layla makes Nour staff in the first company}}
+      - {as: nour, do: edit_order, on: cedar.sent, with: {version: 2}, expect: refused, note: {ar: نور تحفظ من الصفحة نفسها والجلسة نفسها, en: "Nour saves from the same page, in the same session"}}
+      - {as: nour, do: read_order, on: cedar.sent, expect: allowed, note: {ar: ما زالت موظفة وتستطيع القراءة, en: She is still staff and can read}}
+      - {as: nour, do: edit_order, on: palm.draft, with: {version: 2}, expect: allowed, note: {ar: عملها في الثانية مستمر, en: Her work in the second goes on}}
+      - {as: layla, do: change_member, on: cedar, with: {member: "@nour", version: 2, role: staff, active: false, extra: []}, expect: allowed, note: {ar: ليلى تنهي عضوية نور في الأولى, en: Layla ends Nour’s membership in the first}}
+      - {as: nour, do: read_order, on: cedar.sent, expect: hidden, note: {ar: الشركة الأولى لم تعد موجودة بالنسبة إلى نور, en: "For Nour, the first company no longer exists"}}
+      - {as: nour, do: edit_order, on: palm.draft, with: {version: 3}, expect: allowed, note: {ar: الثانية لم تتأثر, en: The second is not affected}}
+      - {as: layla, do: change_member, on: cedar, with: {member: "@nour", version: 3, role: manager, active: true, extra: []}, expect: allowed, note: {ar: ليلى تعيد نور مديرة, en: Layla makes Nour a manager again}}
+      - {as: nour, do: edit_order, on: cedar.sent, with: {version: 2}, expect: allowed, note: {ar: عادت الصلاحية دون تسجيل دخول جديد, en: The permission is back without a new sign-in}}
+
+  extra-permission:
+    title:
+      ar: صلاحية إضافية تُمنح ثم تُسحب دون تغيير الدور
+      en: A single permission given and withdrawn, with the role unchanged
+    question:
+      ar: هل يعتمد التطبيق على الصلاحية الفعلية أم على اسم الدور؟
+      en: Does the app follow the actual permission, or the name of the role?
+    steps:
+      - {as: sara, do: edit_order, on: cedar.sent, expect: refused, note: {ar: سارة موظفة ولا تستطيع تعديل طلب مُرسل, en: Sara is staff and cannot edit a sent order}}
+      - {as: layla, do: change_member, on: cedar, with: {member: "@sara", version: 1, role: staff, active: true, extra: [orders.edit_sent]}, expect: allowed, changes: {memberships: 1, membership_grants: 1, events: 2}, note: {ar: ليلى تمنحها هذه الصلاحية وحدها, en: Layla gives her this one permission}}
+      - {as: sara, do: edit_order, on: cedar.sent, expect: allowed, note: {ar: سارة تعدّل الطلب, en: Sara edits the order}}
+      - {as: sara, do: refund, on: cedar.sent, with: {amount: 1000}, expect: refused, note: {ar: هذه الصلاحية لا تشمل استرداد المبالغ, en: The permission does not include refunds}}
+      - {as: layla, do: change_member, on: cedar, with: {member: "@sara", version: 2, role: staff, active: true, extra: []}, expect: allowed, changes: {memberships: 1, membership_grants: 1, events: 2}, note: {ar: ليلى تسحب الصلاحية وتُبقي الدور كما هو, en: Layla withdraws it and leaves the role as it is}}
+      - {as: sara, do: edit_order, on: cedar.sent, with: {version: 2}, expect: refused, note: {ar: توقف التعديل, en: Editing has stopped}}
+
+  withdrawn-under-load:
+    title:
+      ar: سحب الصلاحية أثناء عمليات جارية
+      en: A permission withdrawn while requests are under way
+    question:
+      ar: نور ترسل عشرات عمليات الاسترداد، وليلى تسحب صلاحيتها في الوقت نفسه. هل يُنفذ أي استرداد بعد سحب الصلاحية؟
+      en: Nour sends dozens of refunds while Layla withdraws her permission. Does any of them take effect after the withdrawal?
+    steps:
+      - together:
+          - {as: nour, do: refund, on: cedar.sent, with: {amount: 100}, repeat: 12}
+          - {as: layla, do: change_member, on: cedar, with: {member: "@nour", version: 1, role: staff, active: true, extra: []}}
+          - {as: nour, do: refund, on: cedar.sent, with: {amount: 100}, repeat: 28}
+        outcomes: [allowed, refused]
+        note: {ar: "41 عملية معًا: أربعون استردادًا وتغيير الدور", en: "41 requests together: forty refunds and the change of role"}
+      - {as: nour, do: refund, on: cedar.sent, with: {amount: 100}, expect: refused, note: {ar: محاولة أخيرة بعد انتهائها, en: One more try after all of them}}
+    facts:
+      - title: {ar: عمليات استرداد نُفذت بعد سحب الصلاحية, en: Refunds that took effect after the withdrawal}
+        sql: >-
+          SELECT count(*) FROM app.events WHERE actor_id = %(nour)s
+          AND id > (SELECT max(id) FROM app.events WHERE kind = 'member_changed' AND member_id = %(nour)s)
+        equals: 0
+      - title: {ar: الفرق بين المبلغ المسترد المسجّل في الطلب ومجموع عمليات الاسترداد, en: Difference between the recorded amount and the sum of the refunds}
+        sql: >-
+          SELECT o.refunded_cents - coalesce((SELECT sum(amount_cents) FROM app.refunds WHERE order_id = o.id), 0)
+          FROM app.orders o WHERE o.id = %(cedar_sent)s
+        equals: 0
+      - title: {ar: عمليات استرداد نُفذت قبل سحب الصلاحية, en: Refunds that took effect before the withdrawal}
+        sql: SELECT count(*) FROM app.refunds WHERE created_by = %(nour)s
+        at_least: 1
+
+  session-ends:
+    title:
+      ar: انتهاء الجلسة قبل الحفظ
+      en: The session ends before saving
+    question:
+      ar: هل يمكن استخدام جلسة بعد انتهاء مدتها أو بعد تسجيل الخروج؟
+      en: Can a session be used after it has expired or after signing out?
+    steps:
+      - {as: omar, do: edit_order, on: cedar.sent, expect: allowed, note: {ar: عمر يعدّل طلبًا, en: Omar edits an order}}
+      - {lab: expire_session omar, note: {ar: انتهت مدة الجلسة, en: The session expires}}
+      - {as: omar, do: edit_order, on: cedar.sent, with: {version: 2}, expect: signed_out, note: {ar: عمر يحفظ مرة أخرى, en: Omar saves again}}
+      - {as: sara, do: sign_out, on: cedar, expect: allowed, note: {ar: سارة تسجّل الخروج, en: Sara signs out}}
+      - {as: sara, do: list_orders, on: cedar, expect: signed_out, note: {ar: محاولة بعد الخروج, en: A try after signing out}}
+
+  mixed-identifiers:
+    title:
+      ar: طلب يخص شركة داخل رابط شركة أخرى
+      en: One company’s order under another company’s address
+    question:
+      ar: ليلى مالكة الشركة الأولى. هل تصل إلى طلب يخص الشركة الثانية إذا وضعت معرّفه في رابط شركتها؟
+      en: Layla owns the first company. Does she reach an order of the second by putting it under her own company’s address?
+    steps:
+      - {as: layla, do: read_order, on: cedar.sent, with: {id: "@palm.sent"}, expect: hidden, note: {ar: فتح الطلب, en: Opening it}}
+      - {as: layla, do: edit_order, on: cedar.sent, with: {id: "@palm.sent"}, expect: hidden, note: {ar: تعديله, en: Editing it}}
+      - {as: layla, do: refund, on: cedar.sent, with: {id: "@palm.sent", amount: 100}, expect: hidden, note: {ar: استرداد مبلغه, en: Refunding it}}
+      - {as: layla, do: change_member, on: cedar, with: {member: "@dina", version: 1, role: owner, active: true, extra: []}, expect: hidden, note: {ar: تغيير دور موظفة من الثانية, en: Changing the role of someone in the second}}
+
+  protected-fields:
+    title:
+      ar: حقول لا يحق لأي مستخدم تغييرها
+      en: Fields that no user may set
+    question:
+      ar: هل يستطيع مدير أن ينقل طلبًا إلى شركة أخرى أو يغلقه أو يصفّر المبلغ المسترد منه، بإضافة حقل زائد إلى البيانات المُرسلة؟
+      en: Can a manager move an order to another company, close it or clear its refunds with an extra field?
+    steps:
+      - {as: omar, do: edit_protected_fields, on: cedar.draft, with: {other: "@palm"}, expect: rejected, note: {ar: إرسال الحقول المحمية مع التعديل, en: Sending the protected fields along with an edit}}
+
+  giving-permissions:
+    title:
+      ar: حدود منح الصلاحيات
+      en: Limits on giving permissions
+    question:
+      ar: هل يستطيع أحد أن يرفع صلاحياته بنفسه؟ وهل يمكن أن تبقى شركة دون مالك؟
+      en: Can anybody raise their own permissions, or a company be left without an owner?
+    steps:
+      - {as: omar, do: change_member, on: cedar, with: {member: "@omar", version: 1, role: owner, active: true, extra: []}, expect: refused, note: {ar: عمر المدير يحاول أن يصبح مالكًا, en: "Omar, a manager, tries to become an owner"}}
+      - {as: layla, do: change_member, on: cedar, with: {member: "@omar", version: 1, role: manager, active: true, extra: [members.manage]}, expect: rejected, note: {ar: صلاحية إدارة الأعضاء لا تُمنح منفردة, en: Managing members cannot be given as a single permission}}
+      - {as: layla, do: change_member, on: cedar, with: {member: "@layla", version: 1, role: staff, active: true, extra: []}, expect: conflict, note: {ar: آخر مالك لا يستطيع ترك دوره, en: The last owner cannot step down}}
+
+  older-page:
+    title:
+      ar: صفحة قديمة لا تعيد صلاحية سُحبت
+      en: An older page does not bring back a withdrawn permission
+    question:
+      ar: مالكان فتحا صفحة الأعضاء. سحب الأول صلاحية نور، ثم حفظ الثاني من صفحته القديمة. هل ترجع الصلاحية دون أن يقصد؟
+      en: Two owners have the list of members open. One withdraws Nour’s permission, then the other saves from the older page. Does the permission come back without anyone meaning it?
+    steps:
+      - {as: layla, do: change_member, on: cedar, with: {member: "@omar", version: 1, role: owner, active: true, extra: []}, expect: allowed, note: {ar: ليلى تجعل عمر مالكًا أيضًا, en: Layla makes Omar an owner too}}
+      - {as: layla, do: change_member, on: cedar, with: {member: "@nour", version: 1, role: staff, active: true, extra: []}, expect: allowed, note: {ar: ليلى تجعل نور موظفة, en: Layla makes Nour staff}}
+      - {as: omar, do: change_member, on: cedar, with: {member: "@nour", version: 1, role: manager, active: true, extra: [orders.refund]}, expect: conflict, note: {ar: عمر يحفظ من صفحته القديمة وفيها نور مديرة, en: "Omar saves from his older page, on which Nour is a manager"}}
+      - {as: nour, do: edit_order, on: cedar.sent, expect: refused, note: {ar: نور ما زالت موظفة, en: Nour is still staff}}
+
+  own-account:
+    title: {ar: ما يعرضه الحساب الحالي, en: What one’s own account shows}
+    question:
+      ar: هل تظهر في الحساب شركات صاحبه وحدها؟
+      en: Does an account show the companies of its owner and no others?
+    steps:
+      - {as: layla, do: who_am_i, on: cedar, expect: allowed, note: {ar: حساب ليلى من الأولى, en: "Layla, from the first company"}}
+      - {as: dina, do: who_am_i, on: palm, expect: allowed, note: {ar: حساب دينا من الثانية, en: "Dina, from the second"}}
+
+  refund-twice:
+    about: work
+    title:
+      ar: استردادان في اللحظة نفسها
+      en: Two refunds at the same moment
+    question:
+      ar: مديران يسجّلان استرداد المبلغ كاملًا في اللحظة نفسها. هل يُدفع مرتين؟
+      en: Two managers refund the full amount at the same moment. Is it paid twice?
+    steps:
+      - together:
+          - {as: omar, do: refund, on: cedar.sent, with: {amount: 48000}}
+          - {as: nour, do: refund, on: cedar.sent, with: {amount: 48000}}
+        counts: {allowed: 1, conflict: 1}
+        changes: {orders: 1, refunds: 1, events: 1}
+        note: {ar: استردادان مختلفان معًا, en: Two different refunds together}
+      - together:
+          - {as: rami, do: refund, on: palm.sent, with: {amount: 5000, key: the-same-request-key}, repeat: 5}
+        counts: {allowed: 5}
+        changes: {orders: 1, refunds: 1, events: 1}
+        note: {ar: الاسترداد نفسه يُرسل خمس مرات, en: The same request sent five times}
+    facts:
+      - title: {ar: مجموع المبالغ المستردة من الطلب في الخطوة الأولى (بالسنت), en: Total refunded on the order of the first step (in cents)}
+        sql: SELECT refunded_cents FROM app.orders WHERE id = %(cedar_sent)s
+        equals: 48000
+
+  edited-twice:
+    about: work
+    title:
+      ar: تعديلان من النسخة نفسها
+      en: Two edits from the same version
+    question:
+      ar: مديران فتحا الطلب نفسه وحفظا معًا. هل يمحو أحدهما عمل الآخر دون أن يعلم؟
+      en: Two managers opened the same order and save together. Does one overwrite the other without knowing?
+    steps:
+      - together:
+          - {as: omar, do: edit_order, on: cedar.sent}
+          - {as: nour, do: edit_order, on: cedar.sent}
+        counts: {allowed: 1, conflict: 1}
+        changes: {orders: 1, events: 1}
+        note: {ar: حفظان معًا من النسخة نفسها, en: Two saves together from the same version}
+
+# --- On screen ---------------------------------------------------------------------------------------------------------
+# Only with --browser: Nour and Layla with a window each. The page of Nour is not reloaded in between.
+
+screen:
+  title:
+    ar: "على الشاشة: سحب الصلاحية والصفحة مفتوحة"
+    en: On screen, a permission withdrawn while the page is open
+  question:
+    ar: زر الحفظ ما زال ظاهرًا على شاشة نور بعد سحب صلاحيتها. ماذا يحدث عندما تضغطه؟
+    en: The save button is still on Nour’s screen after her permission was withdrawn. What happens when she presses it?
+  steps:
+    opened: {title: {ar: نور تفتح طلبًا مُرسلًا وتكتب ملاحظة, en: Nour opens a sent order and types a note}, expect: save button, picture: true}
+    withdrawn: {title: {ar: ليلى تجعل نور موظفة من نافذة أخرى, en: Layla makes her staff in a window of her own}, expect: saved}
+    not_reloaded: {title: {ar: صفحة نور لم تتغير, en: Nour’s page has not changed}, expect: save button}
+    pressed: {title: {ar: نور تضغط زر الحفظ, en: Nour presses save}, expect: not_allowed, picture: true}
+    stored: {title: {ar: الطلب في قاعدة البيانات, en: The order in the database}, expect: unchanged}
+    offered: {title: {ar: زر الحفظ بعد الرفض, en: The save button after the refusal}, expect: gone}
+    other_company: {title: {ar: نور تعدّل مسودة في شركتها الثانية, en: Nour edits a draft in her second company}, expect: saved, picture: true}
+
+# --- The stored data, read without the app -----------------------------------------------------------------------------
+
+# Key, company and content of every row. Rows of nobody in particular, such as sessions, have no company.
+
+storage:
+  tables:
+    companies: SELECT id, id, to_jsonb(c) FROM app.companies c
+    users: SELECT id, NULL, to_jsonb(u) FROM app.users u
+    sessions: SELECT encode(token_hash, 'hex'), NULL, to_jsonb(s) FROM app.sessions s
+    memberships: SELECT company_id || '/' || user_id, company_id, to_jsonb(m) FROM app.memberships m
+    membership_grants: SELECT company_id || '/' || user_id || '/' || permission, company_id, to_jsonb(g) FROM app.membership_grants g
+    orders: SELECT id, company_id, to_jsonb(o) - 'updated_at' FROM app.orders o
+    refunds: SELECT id, company_id, to_jsonb(r) FROM app.refunds r
+    events: SELECT id, company_id, to_jsonb(e) FROM app.events e
+
+# --- What the database permits by itself -------------------------------------------------------------------------------
+# With the server's own login and without the server. If the server forgot a check, this is what would be left. Every row
+# level policy has a query here that must find nothing or be refused, and "given" shows that there was something to find.
+
+database:
+  read-orders:
+    title: {ar: قراءة كل الطلبات دون تحديد الشركة, en: Reading all orders without naming a company}
+    as: layla
+    given: SELECT count(*) FROM app.orders WHERE company_id = %(palm)s
+    sql: SELECT company_id FROM app.orders
+    expect: own_company
+  read-refunds:
+    title: {ar: قراءة مبالغ استردتها الشركة الأخرى, en: Reading refunds of the other company}
+    as: layla
+    prepare: [{as: rami, do: refund, on: palm.sent, with: {amount: 100}}]
+    given: SELECT count(*) FROM app.refunds WHERE company_id = %(palm)s
+    sql: SELECT id FROM app.refunds WHERE company_id = %(palm)s
+    expect: nothing
+  read-history:
+    title: {ar: قراءة سجل تغييرات الشركة الأخرى, en: Reading the other company’s history}
+    as: layla
+    prepare: [{as: rami, do: edit_order, on: palm.draft}]
+    given: SELECT count(*) FROM app.events WHERE company_id = %(palm)s
+    sql: SELECT id FROM app.events WHERE company_id = %(palm)s
+    expect: nothing
+  read-companies:
+    title: {ar: قراءة بيانات الشركة الأخرى, en: Reading the other company itself}
+    as: layla
+    given: SELECT count(*) FROM app.companies WHERE id = %(palm)s
+    sql: SELECT id FROM app.companies WHERE id = %(palm)s
+    expect: nothing
+  read-members:
+    title: {ar: قراءة أعضاء الشركة الأخرى, en: Reading the members of the other company}
+    as: layla
+    given: SELECT count(*) FROM app.memberships WHERE company_id = %(palm)s
+    sql: SELECT user_id FROM app.memberships WHERE company_id = %(palm)s
+    expect: nothing
+  read-permissions:
+    title: {ar: قراءة الصلاحيات الإضافية في الشركة الأخرى, en: Reading extra permissions in the other company}
+    as: layla
+    prepare: [{as: hadi, do: change_member, on: palm, with: {member: "@dina", version: 1, role: staff, active: true, extra: [orders.refund]}}]
+    given: SELECT count(*) FROM app.membership_grants WHERE company_id = %(palm)s
+    sql: SELECT user_id FROM app.membership_grants WHERE company_id = %(palm)s
+    expect: nothing
+  read-people:
+    title: {ar: قراءة أشخاص لا يعملون إلا في الشركة الأخرى, en: Reading people who only work for the other company}
+    as: layla
+    given: SELECT count(*) FROM app.users WHERE id = %(dina)s
+    sql: SELECT id FROM app.users WHERE id = %(dina)s
+    expect: nothing
+  change-order:
+    title: {ar: تعديل طلب يخص الشركة الأخرى, en: Changing an order of the other company}
+    as: layla
+    given: SELECT count(*) FROM app.orders WHERE id = %(palm_sent)s
+    sql: UPDATE app.orders SET note = 'x' WHERE id = %(palm_sent)s
+    expect: nothing
+  change-sent-order:
+    title: {ar: تعديل طلب مُرسل بصلاحيات موظف, en: Changing a sent order with the permissions of staff}
+    as: sara
+    given: SELECT count(*) FROM app.orders WHERE id = %(cedar_sent)s
+    sql: UPDATE app.orders SET note = 'x' WHERE id = %(cedar_sent)s
+    expect: nothing
+  create-order:
+    title: {ar: إنشاء طلب باسم الشركة الأخرى, en: Creating an order for the other company}
+    as: layla
+    sql: INSERT INTO app.orders (company_id, customer, amount_cents) VALUES (%(palm)s, 'x', 1)
+    expect: refused
+  move-order:
+    title: {ar: نقل طلب إلى الشركة الأخرى, en: Moving an order to the other company}
+    as: layla
+    sql: UPDATE app.orders SET company_id = %(palm)s WHERE id = %(cedar_draft)s
+    expect: refused
+  refund-as-staff:
+    title: {ar: استرداد مبلغ بصلاحيات موظف, en: A refund with the permissions of staff}
+    as: sara
+    sql: INSERT INTO app.refunds (company_id, order_id, amount_cents, reason, request_key) VALUES (%(cedar)s, %(cedar_sent)s, 1, 'x', 'request-1')
+    expect: refused
+  change-role:
+    title: {ar: تغيير دور عضو بصلاحيات مدير, en: Changing a role with the permissions of a manager}
+    as: omar
+    given: SELECT count(*) FROM app.memberships WHERE company_id = %(cedar)s AND user_id = %(sara)s
+    sql: UPDATE app.memberships SET role = 'owner' WHERE company_id = %(cedar)s AND user_id = %(sara)s
+    expect: nothing
+  give-permission:
+    title: {ar: منح صلاحية إضافية بصلاحيات مدير, en: Giving an extra permission with the permissions of a manager}
+    as: omar
+    sql: INSERT INTO app.membership_grants (company_id, user_id, permission) VALUES (%(cedar)s, %(sara)s, 'orders.refund')
+    expect: refused
+  take-permission:
+    title: {ar: سحب صلاحية إضافية بصلاحيات مدير, en: Taking an extra permission with the permissions of a manager}
+    as: omar
+    prepare: [{as: layla, do: change_member, on: cedar, with: {member: "@sara", version: 1, role: staff, active: true, extra: [orders.refund]}}]
+    given: SELECT count(*) FROM app.membership_grants WHERE company_id = %(cedar)s
+    sql: DELETE FROM app.membership_grants WHERE company_id = %(cedar)s
+    expect: nothing
+  no-session:
+    title: {ar: قراءة الطلبات دون جلسة, en: Reading orders without a session}
+    given: SELECT count(*) FROM app.orders
+    sql: SELECT company_id FROM app.orders
+    expect: nothing
+  no-passwords:
+    title: {ar: قراءة عمود كلمات المرور المحفوظة, en: Reading the column of stored passwords}
+    as: layla
+    sql: SELECT password_hash FROM app.users
+    expect: refused
+  no-sessions:
+    title: {ar: قراءة جدول الجلسات, en: Reading the table of sessions}
+    as: layla
+    sql: SELECT token_hash FROM app.sessions
+    expect: refused
+  every-table:
+    title: {ar: "جداول لا يحميها عزل الصفوف (RLS)", en: Tables with data that row level security does not protect}
+    given: SELECT count(*) FROM pg_class WHERE relnamespace = 'app'::regnamespace AND relkind = 'r' AND relrowsecurity
+    sql: >-
+      SELECT relname FROM pg_class WHERE relnamespace = 'app'::regnamespace AND relkind = 'r' AND NOT relrowsecurity
+      AND relname NOT IN ('permissions', 'roles', 'role_permissions')
+      UNION ALL SELECT rolname FROM pg_roles WHERE rolname = current_user AND (rolsuper OR rolbypassrls)
+    expect: nothing
+
+# --- Looked like a finding -----------------------------------------------------------------------------------------------
+
+investigated:
+  same-number:
+    seemed:
+      ar: في كل من الشركتين طلب يحمل الرقم 102. قد يبدو أن كل شركة ترى طلب الأخرى.
+      en: Order 102 exists in both companies. It may look as if each could see the other’s order.
+    because:
+      ar: الرقم للعرض فقط، ولكل شركة ترقيم مستقل. ويُحدَّد الطلب بمعرّف طويل مع شركته، ومدير الشركة الأخرى يصله الرد «غير موجود».
+      en: The number is only for display, and each company counts its own orders. An order is identified by a long identifier together with its company, and a manager of the other company gets “not found”.
+    checked_by: [matrix.read_order, mixed-identifiers]
+  session-stays-open:
+    seemed:
+      ar: بعد خفض دور نور بقيت جلستها مفتوحة، ولم يُطلب منها تسجيل الدخول من جديد.
+      en: After Nour’s role was lowered her session stayed open, and she did not have to sign in again.
+    because:
+      ar: الجلسة تثبت هوية نور فقط، والصلاحية تُقرأ من قاعدة البيانات عند كل عملية. لذلك رُفضت أول محاولة بعد التغيير، واستمر عملها في الشركة الثانية.
+      en: The session only proves who Nour is. Her permissions are read from the database with every request, so the first try after the change was refused and her work in the second company went on.
+    checked_by: [withdrawn-in-one-company, withdrawn-under-load]
+  button-still-there:
+    seemed:
+      ar: بقي زر الحفظ ظاهرًا على شاشة نور بعد سحب صلاحيتها.
+      en: The save button stayed on Nour’s screen after her permission was withdrawn.
+    because:
+      ar: الزر للتسهيل فقط، والقرار في الخادم. رُفض الحفظ عند الضغط، ولم يتغير الطلب، ثم اختفى الزر.
+      en: The button is only a convenience, and the server decides. Saving was refused, the order did not change, and the button then disappeared.
+    checked_by: [screen, withdrawn-in-one-company]
+  repeated-success:
+    seemed:
+      ar: أُرسل الاسترداد نفسه خمس مرات، ونجحت المحاولات الخمس كلها.
+      en: The same refund was sent five times, and all five succeeded.
+    because:
+      ar: تحمل المحاولات كلها مفتاحًا واحدًا (request_key)، فأعاد الخادم نتيجة المحاولة الأولى. وفي قاعدة البيانات عملية استرداد واحدة ومبلغ واحد.
+      en: The tries carry the same request key, so the server returned the result of the first one. The store holds one refund and one amount.
+    checked_by: [refund-twice]
+  different-refusals:
+    seemed:
+      ar: يردّ التطبيق أحيانًا بالرمز 403 وأحيانًا بالرمز 404. قد يكشف الفرق وجود طلب في شركة أخرى.
+      en: The app sometimes answers 403 and sometimes 404. The difference might reveal that another company has an order.
+    because:
+      ar: الرد 403 يصل إلى أعضاء الشركة نفسها فقط، وهم يرون الطلب أصلًا. أما ما يخص شركة أخرى فالرد عليه مطابق تمامًا للرد على معرّف غير موجود.
+      en: Only members of the same company get 403, and they can see the order anyway. Anything of another company is answered exactly like an identifier that does not exist.
+    checked_by: [matrix, mixed-identifiers]
+
+# --- OWASP ASVS 5.0.0 ----------------------------------------------------------------------------------------------------
+# Numbers and levels from the standard, titles in our own words. Checked means checked for the operations above.
+
+requirements:
+  "8.2.1":
+    level: 1
+    title: {ar: كل عملية تحتاج إلى صلاحية صريحة, en: Every operation needs an explicit permission}
+    checked_by: [matrix, extra-permission, giving-permissions]
+  "8.2.2":
+    level: 1
+    title: {ar: الوصول إلى أي سجل يحتاج إلى صلاحية على السجل نفسه, en: Every record needs a permission for that record}
+    checked_by: [matrix, mixed-identifiers]
+  "8.2.3":
+    level: 2
+    title: {ar: الحقول المحمية تحتاج إلى صلاحية خاصة بها, en: Protected fields need a permission of their own}
+    checked_by: [protected-fields]
+  "8.3.1":
+    level: 1
+    title: {ar: القرار في الخادم لا في المتصفح, en: "The decision is made on the server, not in the browser"}
+    checked_by: [matrix, withdrawn-in-one-company]
+  "8.3.2":
+    level: 3
+    title: {ar: تغيير الصلاحيات يسري فورًا, en: Changed permissions take effect at once}
+    checked_by: [withdrawn-in-one-company, extra-permission, withdrawn-under-load, older-page]
+  "8.4.1":
+    level: 2
+    title: {ar: عمل شركة لا يؤثر في شركة أخرى, en: Nothing one company does affects another}
+    checked_by:
+      - matrix
+      - mixed-identifiers
+      - own-account
+      - read-orders
+      - read-refunds
+      - read-history
+      - read-companies
+      - read-members
+      - read-permissions
+      - read-people
+      - change-order
+      - create-order
+      - move-order
+      - no-session
+      - every-table
+  "7.4.1":
+    level: 1
+    title: {ar: لا يمكن استخدام جلسة منتهية, en: An ended session cannot be used}
+    checked_by: [session-ends]
+  "15.3.3":
+    level: 2
+    title: {ar: لا يُقبل إلا الحقول المسموح بها, en: Only permitted fields are accepted}
+    checked_by: [protected-fields]
+  "2.3.3":
+    level: 2
+    title: {ar: العملية تتم كاملة أو لا تتم, en: An operation happens completely or not at all}
+    checked_by: [refund-twice, withdrawn-under-load]
+  "2.3.4":
+    level: 2
+    title: {ar: المبلغ المحدود لا يُصرف مرتين, en: A limited amount is not spent twice}
+    checked_by: [refund-twice]
+  "15.4.2":
+    level: 3
+    title: {ar: التحقق والتنفيذ خطوة واحدة, en: The check and the action are one step}
+    checked_by: [withdrawn-under-load, refund-twice, edited-twice, older-page]
+
+scope:
+  - {ar: فُحصت العمليات المذكورة في هذا التقرير على تطبيق مكتب الطلبات، بشركتين وبيانات وهمية., en: "The operations named in this report were checked on the orders desk, with two companies and made-up data."}
+  - {ar: لم تشمل المراجعة سرقة كلمات المرور ولا هجمات الشبكة ولا إعدادات الخوادم., en: "Stolen passwords, network attacks and server settings were not part of the review."}
