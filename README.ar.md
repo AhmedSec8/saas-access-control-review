@@ -41,6 +41,8 @@ access-review
 
 على ويندوز اكتب <code dir="ltr">python</code> بدل <code dir="ltr">python3</code>، واجعل السطر الثاني <code dir="ltr">review\Scripts\activate</code>.
 
+الكود المصدري الكامل في ملف ZIP واحد، ومعه الحزمة والتقارير النموذجية، في [صفحة آخر إصدار](https://github.com/AhmedSec8/saas-access-control-review/releases/latest).
+
 بعد نحو 15 ثانية يطبع البرنامج مكان التقرير. يفتح التقرير بالعربية أو الإنجليزية حسب متصفحك، ويمكن تغيير اللغة من أعلى الصفحة.
 
 لاستخدام التطبيق بنفسك، بالعربية أو الإنجليزية:

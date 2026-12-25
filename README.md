@@ -31,6 +31,8 @@ access-review
 
 On Windows, type `python` instead of `python3`, and `review\Scripts\activate` in the second line.
 
+The complete source code as one ZIP file, the package and the sample reports are in the [latest release](https://github.com/AhmedSec8/saas-access-control-review/releases/latest).
+
 After about 15 seconds it prints where the report is. It opens in Arabic or English, as your browser prefers, with a switch at the top.
 
 To use the app yourself, in Arabic or English:
