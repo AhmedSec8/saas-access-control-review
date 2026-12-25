@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "saas-access-control-review"
-version = "0.1.0"
+version = "0.2.0"
 description = "Can one customer of a SaaS app reach another customer's data, or keep a right that was withdrawn? A repeatable access control review with a report in Arabic and English."
 readme = "README.md"
 requires-python = ">=3.10"

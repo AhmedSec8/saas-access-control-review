@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -147,6 +148,23 @@ def test_a_new_file_is_not_a_report_yet(tmp_path: Path, capsys: pytest.CaptureFi
         ('sqlmap --cookie="sid=abc123"', "abc123"),
         ("GET /reset?code=abc123 HTTP/1.1", "abc123"),
         ("AKIAABCDEFGHIJKLMNOP", "ABCDEFGHIJKLMNOP"),
+        # Found by an audit of this repository.
+        ('"x-api-key": "abc123"', "abc123"),
+        ('{"Authorization": "Basic abc123"}', "abc123"),
+        ("{'Cookie': 'sid=abc123; theme=dark'}", "abc123"),
+        ("headers = {'x-api-key' : 'abc123'}", "abc123"),
+        ('{"data": "{\\"x-api-key\\": \\"abc123\\"}"}', "abc123"),
+        ('Authorization: Token token="abc123"', "abc123"),
+        ('Authorization: Digest username="x", response="abc123"', "abc123"),
+        ('Cookie: theme="dark"; sid=abc123', "abc123"),
+        ('Cookie: first=1; connect.sid="abc123"', "abc123"),
+        ("curl 'http://127.0.0.1' \\\n  -b 'connect.sid=abc123' \\\n  -H 'Accept: */*'", "abc123"),
+        ("curl -b connect.sid=abc123 http://127.0.0.1", "abc123"),
+        ("curl --cookie connect.sid=abc123 http://127.0.0.1", "abc123"),
+        ('<wsse:Password Type="PasswordText">abc123</wsse:Password>', "abc123"),
+        ("<user_password>abc123</user_password>", "abc123"),
+        ("SMTP_PASSWORD=abc123", "abc123"),
+        ("user_pin: 123456", "123456"),
     ],
 )
 def test_secrets_are_hidden(text: str, hidden: str) -> None:
@@ -157,3 +175,20 @@ def test_what_is_not_a_secret_stays() -> None:
     text = 'GET /orders/2 HTTP/1.1\nHost: 127.0.0.1\n\n{"code": "not_found", "size": 5, "shipping": "Pine Street"}'
     assert findings.hide_secrets(text) == text
     assert findings.hide_secrets("GET /login;jsessionid=abc123?user=5 HTTP/1.1") == "GET /login;jsessionid=[…]?user=5 HTTP/1.1"
+    command = "curl -b 'sid=abc123' -H 'Accept: */*' http://127.0.0.1/orders/2 -d '{}'"
+    assert findings.hide_secrets(command) == "curl -b […] -H 'Accept: */*' http://127.0.0.1/orders/2 -d '{}'"
+    assert findings.hide_secrets("sort -b names.txt") == "sort -b names.txt"
+
+
+@pytest.mark.parametrize("piece", ["a1", "a.", "a-", "x@y.", "token:", "<a:token ", '"a', 'name="password"\n', "://a"])
+def test_long_evidence_does_not_take_minutes(piece: str) -> None:
+    text = piece * (20_000 // len(piece))
+    begun = time.perf_counter()
+    findings.hide_secrets(text)
+    assert time.perf_counter() - begun < 3
+
+
+def test_evidence_is_an_excerpt_and_not_a_whole_download(file: Path) -> None:
+    file.write_text(TEXT.replace("GET /things/2", "GET /things/2" + "x" * 20_000), "utf-8")
+    with pytest.raises(PolicyError, match="20000 characters"):
+        findings.load(file)

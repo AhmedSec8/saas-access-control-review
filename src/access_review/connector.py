@@ -54,12 +54,27 @@ class Objects:
         return found
 
     def target(self, request: Request, values: Mapping[str, Any]) -> str:
-        """What a request asks for is the last thing its path names. By the name in the policy, or by its identifier."""
-        places = PLACE.findall(request.path)
-        if not places:
+        """
+        What a request asks for, by the name in the policy or by its identifier: the last thing its path names. If that is
+        no record, it is the record that its body names.
+        """
+        records = {str(own["id"]) for own in self._objects.values() if "id" in own}
+        named = [str(values[place]) for place in PLACE.findall(request.path)]
+        inside = [str(values[place]) for place in self.named_in_body(request, values)]
+        if not named and not inside:
             return request.path
-        asked = str(values[places[-1]])
+        asked = named[-1] if named and (named[-1] in records or not inside) else inside[-1]
         return next((name for name, own in self._objects.items() if str(own.get("id", own.get("company"))) == asked), asked)
+
+    def named_in_body(self, request: Request, values: Mapping[str, Any]) -> list[str]:
+        """The places of the body that hold the identifier of a record."""
+        records = {str(own["id"]) for own in self._objects.values() if "id" in own}
+        return [place for place in dict.fromkeys(_places(request.body)) if str(values[place]) in records]
+
+    def where(self, target: str) -> tuple[str | None, str | None]:
+        """The company of a record, and the table that holds it if the policy names one."""
+        own = self._objects.get(target, {})
+        return (str(own["company"]) if "company" in own else None), own.get("table")
 
     def identifier(self, target: str) -> str:
         """The other way round."""
@@ -131,7 +146,9 @@ class Connector:
         self._people = people
         self._clients: dict[str | None, httpx.Client] = {}
         self._lock = threading.Lock()
-        self._codes = {status: outcome for outcome, statuses in policy.outcomes.items() for status in statuses}
+        self._sessions: dict[str | None, int] = {}
+        self.left: set[tuple[str, str]] = set()
+        """Who has lost which company in the scenario that is under way."""
         marked = sorted(objects.marks.values())
         self._visible = {name: [mark for mark in marked if mark.partition(".")[0] in person.companies] for name, person in policy.people.items()}
 
@@ -142,6 +159,7 @@ class Connector:
         with self._lock:
             if who not in self._clients:
                 self._clients[who] = self._signed_in(who)
+                self._sessions[who] = self._sessions.get(who, 0) + 1
             return self._clients[who]
 
     def _signed_in(self, who: str | None) -> httpx.Client:
@@ -158,7 +176,7 @@ class Connector:
                 client.close()
                 raise PolicyError(f"{person.name} cannot sign in: HTTP {answer.status_code}")
             if request.token:
-                token = answer.json().get(request.token) if "json" in answer.headers.get("content-type", "") else None
+                token = _inside(answer, request.token)
                 if not isinstance(token, str):
                     client.close()
                     raise PolicyError(f'{person.name} signed in, but the answer has no "{request.token}"')
@@ -182,8 +200,12 @@ class Connector:
             self.client(who)
 
     def reset(self) -> None:
+        """Tries again if the server has a problem: a reset does the same however often it is sent."""
         if self.policy.reset is not None:
-            answer = self._request(self.client(None), self.policy.reset, {})
+            for _ in range(3):
+                answer = self._request(self.client(self.policy.reset.who), self.policy.reset, {})
+                if answer.status_code < 500:
+                    break
             if not answer.is_success:
                 raise PolicyError(f"The app could not be reset: HTTP {answer.status_code}")
 
@@ -195,7 +217,7 @@ class Connector:
         allowed = httpx.URL(self.base_url)
         if (prepared.url.scheme, prepared.url.host, prepared.url.port) != (allowed.scheme, allowed.host, allowed.port):
             raise PolicyError(f"A request would have left {self.base_url}. Look at the values that are put into {request.path}")
-        return client.send(prepared)
+        return _read(client.send(prepared, stream=True))
 
     def call(self, who: str | None, do: str, on: str, extra: Mapping[str, Any], start: float) -> Answer:
         operation = self.policy.operations[do]
@@ -207,10 +229,11 @@ class Connector:
             do=do,
             on=on,
             target=self.objects.target(request, values),
+            session=self._sessions.get(who, 1),
             method=request.method,
             path=fill(request.path, values),
             body=fill(request.body, values),
-            may_see=self._visible[who] if who else [],
+            may_see=[mark for mark in self._visible[who] if (who, mark.partition(".")[0]) not in self.left] if who else [],
             started=time.perf_counter() - start,
         )
         session = httpx.Cookies(client.cookies) if operation.ends_session else None
@@ -224,10 +247,10 @@ class Connector:
         if session is not None:
             client.cookies = session  # as somebody would who has kept a copy
         answer.status = response.status_code
-        answer.outcome = self._codes.get(response.status_code)
+        answer.outcome = self.policy.outcome_of(response.status_code, response.text)
         answer.marks = sorted(name for mark, name in self.objects.marks.items() if contains(response, mark))
         answer.code = code_of(response)
-        places = PLACE.findall(request.path)
+        places = PLACE.findall(request.path) + self.objects.named_in_body(request, values)
         if answer.outcome is Outcome.HIDDEN and places:
             answer.compared = True
             same = [self._same_for_unknown(client, request, values, place) for place in dict.fromkeys(places)]
@@ -294,6 +317,46 @@ def like(identifier: str) -> str:
 
 
 ROUNDS = 8
+ANSWER_BYTES = 10 * 1024 * 1024
+ANSWER_SECONDS = 60
+
+
+class AnswerTooLong(httpx.HTTPError):
+    pass
+
+
+class AnswerTooSlow(httpx.HTTPError):
+    pass
+
+
+def _read(response: httpx.Response) -> httpx.Response:
+    """
+    The whole answer, unless it is larger or takes longer than any that makes sense here. A small packed one can unfold to
+    fill the memory, and one that comes drop by drop never times out by itself.
+    """
+    data, deadline = bytearray(), time.monotonic() + ANSWER_SECONDS
+    try:
+        for piece in response.iter_bytes(64 * 1024):
+            data += piece
+            if len(data) > ANSWER_BYTES:
+                raise AnswerTooLong(f"more than {ANSWER_BYTES // 1024 // 1024} MB")
+            if time.monotonic() > deadline:
+                raise AnswerTooSlow(f"more than {ANSWER_SECONDS} seconds")
+    finally:
+        response.close()
+    unpacked = [(name, value) for name, value in response.headers.multi_items() if name not in ("content-encoding", "transfer-encoding")]
+    return httpx.Response(response.status_code, headers=unpacked, content=bytes(data), request=response.request)
+
+
+def _inside(answer: httpx.Response, path: str) -> Any:
+    """The field "data.token" of an answer."""
+    try:
+        found = answer.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    for name in path.split("."):
+        found = found.get(name) if isinstance(found, dict) else None
+    return found
 
 
 def _pieces(response: httpx.Response, identifier: str) -> dict[str, str]:

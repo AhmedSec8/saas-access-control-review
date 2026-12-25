@@ -185,10 +185,11 @@ scenarios:
       - {as: nour, do: edit_order, on: cedar.sent, with: {version: 2}, expect: refused, note: {ar: نور تحفظ من الصفحة نفسها والجلسة نفسها, en: "Nour saves from the same page, in the same session"}}
       - {as: nour, do: read_order, on: cedar.sent, expect: allowed, note: {ar: ما زالت موظفة وتستطيع القراءة, en: She is still staff and can read}}
       - {as: nour, do: edit_order, on: palm.draft, with: {version: 2}, expect: allowed, note: {ar: عملها في الثانية مستمر, en: Her work in the second goes on}}
-      - {as: layla, do: change_member, on: cedar, with: {member: "@nour", version: 2, role: staff, active: false, extra: []}, expect: allowed, note: {ar: ليلى تنهي عضوية نور في الأولى, en: Layla ends Nour’s membership in the first}}
+      - {as: layla, do: change_member, on: cedar, with: {member: "@nour", version: 2, role: staff, active: false, extra: []}, expect: allowed, leaves: {nour: cedar}, note: {ar: ليلى تنهي عضوية نور في الأولى, en: Layla ends Nour’s membership in the first}}
       - {as: nour, do: read_order, on: cedar.sent, expect: hidden, note: {ar: الشركة الأولى لم تعد موجودة بالنسبة إلى نور, en: "For Nour, the first company no longer exists"}}
+      - {as: nour, do: who_am_i, on: palm, expect: allowed, note: {ar: حسابها يعرض الثانية فقط, en: Her account only shows the second}}
       - {as: nour, do: edit_order, on: palm.draft, with: {version: 3}, expect: allowed, note: {ar: الثانية لم تتأثر, en: The second is not affected}}
-      - {as: layla, do: change_member, on: cedar, with: {member: "@nour", version: 3, role: manager, active: true, extra: []}, expect: allowed, note: {ar: ليلى تعيد نور مديرة, en: Layla makes Nour a manager again}}
+      - {as: layla, do: change_member, on: cedar, with: {member: "@nour", version: 3, role: manager, active: true, extra: []}, expect: allowed, returns: {nour: cedar}, note: {ar: ليلى تعيد نور مديرة, en: Layla makes Nour a manager again}}
       - {as: nour, do: edit_order, on: cedar.sent, with: {version: 2}, expect: allowed, note: {ar: عادت الصلاحية دون تسجيل دخول جديد, en: The permission is back without a new sign-in}}
 
   extra-permission:
@@ -376,6 +377,7 @@ screen:
 # Key, company and content of every row. Rows of nobody in particular, such as sessions, have no company.
 
 storage:
+  not_reset: [sessions]
   tables:
     companies: SELECT id, id, to_jsonb(c) FROM app.companies c
     users: SELECT id, NULL, to_jsonb(u) FROM app.users u

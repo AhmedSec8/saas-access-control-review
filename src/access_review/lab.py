@@ -12,12 +12,15 @@ import socket
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from types import TracebackType
 from typing import Any
 
 import psycopg
 import uvicorn
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
 
 from orders_desk import db
 from orders_desk.api import COOKIE, create_app
@@ -76,6 +79,27 @@ def bundled_postgres(folder: Path, told: list[str]) -> Any:
     server.runtime_path = folder
     server._lock = fasteners.InterProcessLock(folder / "lock")
     return server
+
+
+def lock_up(uri: str, folder: Path) -> str:
+    """
+    The package lets everybody in who can reach the server. Under Linux and macOS that is nobody else, because of the
+    folder. Under Windows it is every program on the computer. So from here on everybody needs a password.
+    """
+    password = secrets.token_urlsafe(24)
+    with psycopg.connect(uri, autocommit=True) as connection:
+        connection.execute(sql.SQL("ALTER USER CURRENT_USER PASSWORD {}").format(sql.Literal(password)))
+        rules = ("local all all", "host all all 127.0.0.1/32", "host all all ::1/128")
+        (folder / "data" / "pg_hba.conf").write_text("".join(f"{rule} scram-sha-256\n" for rule in rules), "ascii")
+        connection.execute("SELECT pg_reload_conf()")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with suppress(psycopg.OperationalError):
+            psycopg.connect(uri, passfile=str(folder / "none")).close()
+            time.sleep(0.05)
+            continue
+        return make_conninfo(uri, password=password)
+    raise LabError("The PostgreSQL that comes along still lets everybody in")
 
 
 class LabError(Exception):
@@ -173,9 +197,9 @@ class OrdersDesk:
             reason = told[-1] if told else f"{type(problem).__name__}: {problem}"
             raise LabError(
                 f"The PostgreSQL that comes along did not start in {self._folder}\n{reason}\n"
-                "If this computer has another one, give the lab an empty database: --database-url postgresql://..."
+                "If this computer has another one, give the lab an empty database, in ACCESS_REVIEW_DATABASE_URL"
             ) from problem
-        return str(self._postgres.get_uri())
+        return lock_up(str(self._postgres.get_uri()), self._folder)
 
     @staticmethod
     def _install(url: str) -> db.Access:
@@ -189,9 +213,7 @@ class OrdersDesk:
             raise LabError(f"Cannot connect to the database: {str(problem).splitlines()[0]}") from None
         except psycopg.ProgrammingError:
             # Without what was given: it may contain a password.
-            raise LabError(
-                "This is not the address of a PostgreSQL database. It looks like postgresql://name:password@127.0.0.1:5432/database"
-            ) from None
+            raise LabError("This is not the address of a PostgreSQL database. It looks like postgresql://name@127.0.0.1:5432/database") from None
 
     @staticmethod
     def _listen(port: int) -> socket.socket:

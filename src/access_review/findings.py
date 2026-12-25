@@ -22,36 +22,43 @@ from .report import LANGUAGES, Language, Speaker, environment
 MASK = "[…]"
 HEADERS = r"(?:(?:proxy-)?authorization|(?:set-)?cookie2?|x-(?:api-key|auth-token|csrf-token|xsrf-token))"
 NAMES = (
-    r"(?:[\w-]*(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|session(?:[_-]?id)?|sessid|credential)[\w-]*"
-    r"|(?<![A-Za-z])(?:\w*[_-])?(?:pin|pwd|otp|jwt)(?:[_-]\w*)?)"
+    r"(?:(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|session(?:[_-]?id)?|sessid|credential)[\w-]{0,40}"
+    r"|(?<![A-Za-z])(?:pin|pwd|otp|jwt)(?:[_-]\w{0,40})?)"
 )
+# What may stand in front of such a name. Only used after something fixed, and with an end: otherwise a long text without
+# spaces would take minutes.
+FRONT = r"[\w-]{0,40}"
 QUOTE = r"""\\?["']"""  # also as it looks in JSON inside of JSON
 QUOTED = r"""\\"[^"\\\n]*\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'"""
 SECRETS = [
-    # A header, wherever it stands in the line: raw, in the output of curl -v, or as an option of a command.
-    (re.compile(rf"""(?im)({HEADERS}["']?\s*:\s*)[^"'\n]+"""), rf"\1{MASK}"),
-    (re.compile(r"""(--(?:cookie|header|data-raw|auth-cred)[=\s]+)("[^"]*"|'[^']*')"""), rf"\1{MASK}"),
+    # A header: as an option of a command, where it ends with the quote it began with; as a name and a value in quotes; and
+    # raw, where it goes on to the end of the line whatever stands in it.
+    (re.compile(rf"""(?i)(["'])({HEADERS}\s*:\s*)(?:(?!\1)[^\n])+"""), rf"\1\2{MASK}"),
+    (re.compile(rf"""(?i)({HEADERS}(?:{QUOTE})?\s*[:,=]\s*)(?:{QUOTED})"""), rf"\1{MASK}"),
+    (re.compile(rf"""(?i)({HEADERS}[ \t]*:[ \t]*)(?!{re.escape(MASK)})[^\s"'][^\n]*"""), rf"\1{MASK}"),
+    (re.compile(r"""(--(?:header|data-raw)[=\s]+)("[^"]*"|'[^']*')"""), rf"\1{MASK}"),
+    (re.compile(r"""((?:--(?:cookie|auth-cred)[=\s]+|(?:^|\s)-b\s*(?=["']?[^\s"'=]+=)))("[^"]*"|'[^']*'|[^\s"']+)"""), rf"\1{MASK}"),
     (re.compile(rf"(?i)({NAMES}(?:{QUOTE})?\s*[:=]\s*)\{{[^}}]*\}}"), rf"\1{MASK}"),
     # After a colon a value goes on to the end, as in "Password: two words". After an equals sign it is one word.
     (re.compile(rf"""(?i)({NAMES}(?:{QUOTE})?\s*:\s*)(?:{QUOTED}|[^,;&}}"'\n]+)"""), rf"\1{MASK}"),
     (re.compile(rf"""(?i)({NAMES}(?:{QUOTE})?\s*=>?\s*)(?:{QUOTED}|[^\s,;&?}}"'<]+)"""), rf"\1{MASK}"),
-    (re.compile(rf"(?i)(<({NAMES})>)[^<]*(</)"), rf"\1{MASK}\3"),
+    (re.compile(rf"(?i)(<(?:[\w.-]{{1,40}}:)?{FRONT}{NAMES}(?:\s[^<>]*)?>)[^<]+(</)"), rf"\1{MASK}\2"),
     # A form: as HTML, and as it is sent in parts.
-    (re.compile(rf"""(?i)(<input\b(?=[^>]*(?:type|name)=["']?(?:{NAMES}))[^>]*\bvalue=)(?:"[^"]*"|'[^']*'|[^\s>]+)"""), rf"\1{MASK}"),
-    (re.compile(rf"""(?i)(name=["']{NAMES}["'][^\n]*\n(?:[\w-]+:[^\n]*\n)*\s*\n)[^\n]*"""), rf"\1{MASK}"),
+    (re.compile(rf"""(?i)(<input\b(?=[^>]*(?:type|name)=["']?{FRONT}{NAMES})[^>]*\bvalue=)(?:"[^"]*"|'[^']*'|[^\s>]+)"""), rf"\1{MASK}"),
+    (re.compile(rf"""(?i)(name=["']{FRONT}{NAMES}["'][^\n]*\n(?:[\w-]+:[^\n]*\n)*\s*\n)[^\n]*"""), rf"\1{MASK}"),
     (re.compile(r"(?i)([?&](?:code|key|sig|signature|auth)=)[^\s&\"'#]+"), rf"\1{MASK}"),
     (re.compile(r"(?i)(\bbearer\s+)[\w.~+/=-]+"), rf"\1{MASK}"),
     (re.compile(r"\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*"), MASK),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_\w{20,}|\bsk[-_]\w[\w-]{18,}"), MASK),
     (re.compile(r"""((?:^|\s)(?:-u|--user)[\s=]+["']?)[^\s"']+"""), rf"\1{MASK}"),
-    (re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^\s/@]+@"), rf"\1{MASK}@"),
-    (re.compile(r"\b[\w.%+-]+(?:@|%40)(?!example\.(?:com|net|org)\b)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"), MASK),
+    (re.compile(r"(\b[a-z][a-z0-9+.-]{0,20}://)[^\s/@]{1,500}@"), rf"\1{MASK}@"),
+    (re.compile(r"\b[\w.%+-]{1,64}(?:@|%40)(?!example\.(?:com|net|org)\b)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+){0,10}\.[A-Za-z]{2,}\b"), MASK),
 ]
 
 
 class Evidence(Part):
     title: Words
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20_000)] | None = None
     picture: str | None = None
 
     @model_validator(mode="after")

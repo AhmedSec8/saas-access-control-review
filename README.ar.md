@@ -55,6 +55,19 @@ access-review demo --open
 
 في [<code dir="ltr">docs/sample-report.html</code>](docs/sample-report.html) تقرير من تشغيل حقيقي. نزّله وافتحه في المتصفح.
 
+## على تطبيق كتبه شخص آخر
+
+المراجعة التي لا تعمل إلا على تطبيقها لا تثبت الكثير. لذلك تعمل أيضًا على [VAmPI](https://github.com/erev0s/VAmPI)، وهو خدمة تدريبية عامة فيها أخطاء معروفة، ويمكن تشغيلها بعد إصلاح معظمها:
+
+| | مع الأخطاء | بعد الإصلاح |
+|---|---|---|
+| يستطيع أي مستخدم تغيير كلمة مرور غيره | **وُجد** | كلمة مرور غيره لا تتغير |
+| يستطيع أي مستخدم قراءة النص السري في كتاب غيره | **وُجد** | نجح الفحص |
+| من يسجّل حسابًا جديدًا يستطيع أن يجعل نفسه مديرًا | **وُجد** | نجح الفحص |
+| عنوان واحد يعرض كل المستخدمين وكلمات مرورهم | **وُجد** | **وُجد**، لأنه ما زال فيها |
+
+هذه هي الأخطاء الأربعة المتعلقة بالصلاحيات في قائمة VAmPI. ووجدت المراجعة خطأ خامسًا غير مذكور فيها: طلب تغيير بريد شخص آخر يُجاب عنه بالنجاح، ويتغير بريد صاحب الطلب. [ملف السياسة وكل النتائج وطريقة إعادة التجربة](examples/vampi/README.ar.md). ويُعاد هذا التشغيل ضمن الاختبارات مع كل تعديل على المشروع.
+
 ## ماذا يفحص؟
 
 | | |
@@ -72,7 +85,7 @@ access-review demo --open
 
 في التقرير أيضًا قسم للملاحظات التي **بدت مشكلات ثم استُبعدت**، مع الدليل في كل حالة، وربط للنتائج بمعيار [OWASP ASVS 5.0.0](https://github.com/OWASP/ASVS).
 
-[كيف يعمل، وما الذي لا يشمله (بالإنجليزية)](docs/METHOD.md)
+[كيف يعمل، وما الذي لا يشمله (بالإنجليزية)](docs/METHOD.md) · [نموذج التهديدات (بالإنجليزية)](docs/threat-model.md)
 
 ## استخدمه على تطبيقك
 
@@ -94,7 +107,7 @@ access-review run --policy my-app.yaml
 
 <div dir="rtl">
 
-يعمل مع أي تطبيق يستقبل طلبات HTTP، مهما كانت لغته. في [<code dir="ltr">examples/notes-app</code>](examples/notes-app) مثال كامل لتطبيق مختلف تمامًا، وفي [<code dir="ltr">docs/OWN-APP.md</code>](docs/OWN-APP.md) شرح كل جزء من الملف (بالإنجليزية).
+يعمل مع أي تطبيق يستقبل طلبات HTTP، مهما كانت لغته. وإذا كان يحفظ بياناته في PostgreSQL أو SQLite، تستطيع المراجعة أن ترى ما تغيّر فعلًا بعد كل طلب. في [<code dir="ltr">examples/notes-app</code>](examples/notes-app) مثال صغير كامل، وفي [<code dir="ltr">examples/vampi</code>](examples/vampi/README.ar.md) مثال أكبر، وفي [<code dir="ltr">docs/OWN-APP.md</code>](docs/OWN-APP.md) شرح كل جزء من الملف (بالإنجليزية).
 
 لا يقبل البرنامج افتراضيًا إلا تطبيقًا يعمل على حاسوبك. ولمراجعة أي عنوان آخر، يجب أن يذكر الملف من وافق على المراجعة.
 
@@ -120,13 +133,14 @@ access-review findings my-findings.yaml
 ```sh
 access-review --language ar
 access-review --browser
-access-review --database-url postgresql://admin:...@127.0.0.1/empty_database
 access-review render access-review-report/results.json
 ```
 
 <div dir="rtl">
 
-بالترتيب: تقرير بالعربية وحدها، ثم إضافة فحص بنافذتي متصفح مع صور، ثم استخدام قاعدة بيانات فارغة لديك، ثم كتابة التقرير من جديد من نتائج محفوظة. يحتاج <code dir="ltr">--browser</code> إلى Chrome أو Edge، وإلى حزمة إضافية تثبّتها بالأمر <code dir="ltr">pip install playwright</code>. ولاستخدام متصفح Chromium آخر، ضع مساره في المتغير <code dir="ltr">ACCESS_REVIEW_BROWSER</code>.
+بالترتيب: تقرير بالعربية وحدها، ثم إضافة فحص بنافذتي متصفح مع صور، ثم كتابة التقرير من جديد من نتائج محفوظة. يحتاج <code dir="ltr">--browser</code> إلى Chrome أو Edge، وإلى حزمة إضافية تثبّتها بالأمر <code dir="ltr">pip install playwright</code>. ولاستخدام متصفح Chromium آخر، ضع مساره في المتغير <code dir="ltr">ACCESS_REVIEW_BROWSER</code>.
+
+ولتشغيل مكتب الطلبات على خادم PostgreSQL لديك، ضع عنوان قاعدة بيانات فارغة بحساب مدير في المتغير <code dir="ltr">ACCESS_REVIEW_DATABASE_URL</code>. يوجد أيضًا خيار <code dir="ltr">--database-url</code>، لكن كلمة المرور داخل الأمر يراها بقية مستخدمي الحاسوب.
 
 لمن يشغّل المراجعة داخل CI: يدل رمز الخروج على النتيجة، وهو 0 إذا نجحت كل الفحوص، و1 إذا فشل أحدها، و3 إذا نقص الدليل، و2 إذا تعذّر تشغيل المراجعة.
 
@@ -142,6 +156,6 @@ uv run pytest
 
 <div dir="rtl">
 
-كل الشركات والأشخاص والطلبات وهمية، وكلمات المرور جديدة في كل تشغيل. الرخصة MIT، والخطوط [IBM Plex](https://github.com/IBM/plex) برخصة SIL Open Font License.
+كل الشركات والأشخاص والطلبات وهمية، وكلمات المرور جديدة في كل تشغيل. الرخصة MIT، والخطان [Noto Naskh Arabic](https://github.com/notofonts/arabic) و[Arimo](https://github.com/googlefonts/arimo) برخصة SIL Open Font License.
 
 </div>

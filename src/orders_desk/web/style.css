@@ -1,7 +1,7 @@
-@font-face { font-family: "IBM Plex Sans"; font-weight: 400; font-display: swap; src: url("fonts/IBMPlexSans-Regular-Latin1.woff2") format("woff2"); }
-@font-face { font-family: "IBM Plex Sans"; font-weight: 600; font-display: swap; src: url("fonts/IBMPlexSans-SemiBold-Latin1.woff2") format("woff2"); }
-@font-face { font-family: "IBM Plex Sans Arabic"; font-weight: 400; font-display: swap; src: url("fonts/IBMPlexSansArabic-Regular.woff2") format("woff2"); }
-@font-face { font-family: "IBM Plex Sans Arabic"; font-weight: 600; font-display: swap; src: url("fonts/IBMPlexSansArabic-SemiBold.woff2") format("woff2"); }
+@font-face { font-family: "Arimo"; font-weight: 400; font-display: swap; src: url("fonts/Arimo-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Arimo"; font-weight: 700; font-display: swap; src: url("fonts/Arimo-Bold.woff2") format("woff2"); }
+@font-face { font-family: "Noto Naskh Arabic"; font-weight: 400; font-display: swap; size-adjust: 112%; src: url("fonts/NotoNaskhArabic-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Noto Naskh Arabic"; font-weight: 700; font-display: swap; size-adjust: 112%; src: url("fonts/NotoNaskhArabic-Bold.woff2") format("woff2"); }
 
 :root {
   color-scheme: light dark;
@@ -43,17 +43,17 @@ body {
   padding: 0 1.5rem 7rem;
   background: var(--page);
   color: var(--text);
-  font: 400 1rem/1.55 "IBM Plex Sans", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  font: 400 1rem/1.55 Arimo, "Noto Naskh Arabic", Arial, sans-serif;
   overflow-wrap: break-word;
 }
 
-:lang(ar) { font-family: "IBM Plex Sans Arabic", "IBM Plex Sans", system-ui, sans-serif; line-height: 1.8; }
-:lang(en) { font-family: "IBM Plex Sans", "IBM Plex Sans Arabic", system-ui, sans-serif; }
+:lang(ar) { font-family: "Noto Naskh Arabic", Arimo, Arial, sans-serif; line-height: 1.8; }
+:lang(en) { font-family: Arimo, "Noto Naskh Arabic", Arial, sans-serif; }
 
 h1, h2, h3, p, dl, dd, ul { margin: 0; padding: 0; }
-h1 { font-size: 1.5rem; line-height: 1.4; font-weight: 600; }
-h2 { font-size: 1.25rem; line-height: 1.4; font-weight: 600; }
-h3 { font-size: 1rem; font-weight: 600; }
+h1 { font-size: 1.5rem; line-height: 1.4; font-weight: 700; }
+h2 { font-size: 1.25rem; line-height: 1.4; font-weight: 700; }
+h3 { font-size: 1rem; font-weight: 700; }
 ul { list-style: none; }
 a { color: var(--link); text-underline-offset: 0.2em; }
 
@@ -113,10 +113,10 @@ header {
   padding-block: 0.75rem;
   border-block-end: 1px solid var(--line);
 }
-.app { margin-inline-end: auto; font-weight: 600; }
+.app { margin-inline-end: auto; font-weight: 700; }
 .languages, .person { display: flex; align-items: center; gap: 0.25rem; }
 .languages span { color: var(--minor); }
-.languages button[aria-pressed="true"] { color: var(--text); font-weight: 600; }
+.languages button[aria-pressed="true"] { color: var(--text); font-weight: 700; }
 .languages button:last-child { margin-inline-end: -0.5rem; }
 .person button { margin-inline-end: -0.5rem; }
 
@@ -153,7 +153,7 @@ main { padding-block-start: 1.5rem; }
 .people { border-block-start: 1px solid var(--line); }
 .people li { border-block-end: 1px solid var(--line); }
 .people button { display: grid; inline-size: 100%; padding: 0.5rem; border: 0; border-radius: 0; text-align: start; }
-.people strong { color: var(--link); font-weight: 600; }
+.people strong { color: var(--link); font-weight: 700; }
 
 @media (min-width: 52rem) {
   .entrance:has(section) { grid-template-columns: 1fr 1fr; gap: 4rem; max-inline-size: 56rem; }
@@ -171,7 +171,7 @@ main { padding-block-start: 1.5rem; }
 
 nav { display: flex; gap: 1.5rem; margin-block-start: 1.25rem; border-block-end: 1px solid var(--line); }
 nav a { padding-block: 0.5rem; margin-block-end: -1px; border-block-end: 2px solid transparent; text-decoration: none; }
-nav a[aria-current] { border-color: var(--accent); color: var(--text); font-weight: 600; }
+nav a[aria-current] { border-color: var(--accent); color: var(--text); font-weight: 700; }
 
 .nowhere { display: grid; justify-items: start; gap: 1rem; }
 
@@ -200,7 +200,7 @@ th.status { inline-size: 6rem; }
 td.customer, td.note { overflow-wrap: anywhere; }
 tr.order { cursor: pointer; }
 tr.order:hover, tr[aria-current] { background: var(--wash); }
-tr[aria-current] a { color: var(--text); font-weight: 600; text-decoration: none; }
+tr[aria-current] a { color: var(--text); font-weight: 700; text-decoration: none; }
 
 td.name .minor { display: block; }
 td.role select { min-inline-size: 7rem; }

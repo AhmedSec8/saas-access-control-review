@@ -84,7 +84,19 @@ class Request(Part):
 
 class SignIn(Request):
     token: str | None = None
-    """Name of the field of the answer that holds a bearer token. Without it, cookies are used."""
+    """Name of the field of the answer that holds a bearer token, such as token or data.token. Without it, cookies are used."""
+
+
+class Reset(Request):
+    who: str | None = Field(None, alias="as")
+    """Whoever is permitted to do it. Without it, the request is sent without a session."""
+
+
+class Reply(Part):
+    """A status code that means something of its own when the answer also contains this text."""
+
+    status: int
+    text: Annotated[str, Field(min_length=1)]
 
 
 class Person(Part):
@@ -157,6 +169,10 @@ class Step(Part):
     counts: dict[Outcome, int] = {}
     outcomes: list[Outcome] = []
     changes: dict[str, int] | None = None
+    leaves: dict[str, str] = {}
+    """Who no longer belongs to which company once this step is done: {nour: cedar}. Its data may not reach them any more."""
+    returns: dict[str, str] = {}
+    """The other way round."""
     note: Words
 
     @model_validator(mode="after")
@@ -248,10 +264,12 @@ class Requirement(Part):
 
 
 class Storage(Part):
-    """How to read the app's data without the app. Each query returns key, company and content."""
+    """How to read the app's data without the app: PostgreSQL or an SQLite file. Each query returns key, company and content."""
 
     url: str | None = None
     tables: Annotated[dict[str, str], Field(min_length=1)]
+    not_reset: list[str] = []
+    """Tables that a reset leaves as they are, such as sessions."""
 
 
 class Policy(Part):
@@ -263,9 +281,9 @@ class Policy(Part):
     base_url: str | None = None
     authorization: Words | None = None
     """Who allowed this review, for what and until when. Needed for anything that is not on this computer."""
-    outcomes: dict[Outcome, list[int]]
+    outcomes: dict[Outcome, list[int | Reply]]
     sign_in: SignIn | None = None
-    reset: Request | None = None
+    reset: Reset | None = None
     people: dict[str, Person]
     objects: dict[str, dict[str, Any]] = {}
     operations: dict[str, Operation]
@@ -293,6 +311,13 @@ class Policy(Part):
             }
         )
 
+    def outcome_of(self, status: int, text: str) -> Outcome | None:
+        """What an answer means. None if the policy does not say, or says two things."""
+        rules = [(outcome, rule) for outcome, listed in self.outcomes.items() for rule in listed]
+        told = {outcome for outcome, rule in rules if isinstance(rule, Reply) and rule.status == status and rule.text in text}
+        told = told or {outcome for outcome, rule in rules if rule == status}
+        return told.pop() if len(told) == 1 else None
+
     @model_validator(mode="after")
     def consistent(self) -> Policy:
         problems = list(self._problems())
@@ -302,8 +327,9 @@ class Policy(Part):
 
     def _problems(self) -> list[str]:
         found: list[str] = []
-        statuses = [status for codes in self.outcomes.values() for status in codes]
-        found += [f"outcomes: status {status} means two things" for status in {s for s in statuses if statuses.count(s) > 1}]
+        rules = [rule for listed in self.outcomes.values() for rule in listed]
+        twice = {str(rule) if isinstance(rule, int) else f'{rule.status} with "{rule.text}"' for rule in rules if rules.count(rule) > 1}
+        found += [f"outcomes: status {rule} means two things" for rule in sorted(twice)]
         found += [f"outcomes: say which status codes mean {outcome.value}" for outcome in Outcome if outcome not in self.outcomes]
         if (self.lab is None) == (self.base_url is None):
             found.append('name either a "lab" that comes with this program or the "base_url" of your app')
@@ -323,6 +349,8 @@ class Policy(Part):
             for name, person in self.people.items()
             if not self.lab and not person.headers and not (self.sign_in and person.values)
         ]
+        if self.reset:
+            known("reset", self.reset.who, None)
         if not self.lab:
             found += [f"{part}: only the orders desk that comes along has this" for part in ("database", "screen") if getattr(self, part)]
         if not self.matrix and not self.scenarios:
@@ -344,6 +372,10 @@ class Policy(Part):
                 used |= {call.do for call in step.calls}
                 for call in step.calls:
                     known(f"scenarios.{name}, step {number}", call.who, call.do)
+                for person, company in (*step.leaves.items(), *step.returns.items()):
+                    known(f"scenarios.{name}, step {number}", person, None)
+                    if person in self.people and company not in self.people[person].companies:
+                        found.append(f"scenarios.{name}, step {number}: {person} does not belong to {company}")
                 if step.lab and not self.lab:
                     found.append(f'scenarios.{name}, step {number}: "lab" is only there for the orders desk that comes along')
                 elif step.lab:
@@ -356,6 +388,8 @@ class Policy(Part):
         found += [f"operations.{name}: defined, but nothing checks it" for name in self.operations if name not in used]
         if self.storage and not self.lab and not self.storage.url:
             found.append('storage: "url" is missing')
+        if self.storage:
+            found += [f'storage.not_reset: there is no table "{table}"' for table in self.storage.not_reset if table not in self.storage.tables]
         cases = {
             "matrix",
             *self.scenarios,
@@ -428,12 +462,16 @@ def _lines(problem: ValidationError) -> list[str]:
 
 
 def from_environment(text: str) -> str:
-    """Replaces ${NAME}. Passwords belong in the environment and not in a policy file."""
+    """
+    Replaces ${NAME}. Passwords belong in the environment and not in a policy file. A pipeline that has no right to a secret
+    often gets an empty one, which must not count as given.
+    """
 
     def value(match: re.Match[str]) -> str:
         name = match.group(1)
-        if name not in os.environ:
+        found = os.environ.get(name, "")
+        if not found.strip():
             raise PolicyError(f"The environment has no {name}, and the policy needs it")
-        return os.environ[name]
+        return found
 
     return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", value, text)

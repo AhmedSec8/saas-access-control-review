@@ -17,7 +17,7 @@ from .evaluate import judge, plain, try_the_judge
 from .lab import LABS, OrdersDesk
 from .policy import Call, Operation, Outcome, Policy, PolicyError, Scenario, Step, from_environment
 from .record import SHARED, Answer, Case, Changes, Controls, FactResult, Run, Shot, StepResult
-from .storage import Picture, Store, ask_as_server, difference, knows, shows
+from .storage import Picture, QueryFailed, Store, Unreadable, ask_as_server, difference, home, knows, of_companies, was_hit
 
 DENIED = {Outcome.REFUSED, Outcome.HIDDEN, Outcome.SIGNED_OUT}
 
@@ -74,29 +74,45 @@ class Runner:
         self.objects = Objects(lab.objects if lab else policy.objects, people)
         self._check_requests()
         self.connector = Connector(policy, lab.base_url if lab else policy.base_url or "", self.objects, lab.sign_in_values if lab else {})
-        url = lab.access.auditor if lab else from_environment(policy.storage.url) if policy.storage and policy.storage.url else None
+        url = lab.access.auditor if lab else from_environment(policy.storage.url or "") if policy.storage else None
+        if policy.storage and not (url or "").strip():
+            raise PolicyError('storage: "url" is empty. Without it nobody would see what a refused request changed')
         self.store = Store(url, policy.storage) if policy.storage and url else None
+        self._watched: tuple[StepResult, Picture] | None = None
+        """The last step and what the store held right after it."""
 
     def close(self) -> None:
         self.connector.close()
         if self.store:
             self.store.close()
 
-    def reset(self) -> bool:
-        """Whether the stored data is at its start again, as far as that is known."""
+    def reset(self) -> list[str]:
+        """Names the tables that are not at their start again."""
+        self._look_again()
         if self.lab:
             self.lab.reset()
         self.connector.reset()
         picture = self.picture()
-        return picture is None or self.store is None or self.store.is_at_the_start(picture)
+        if self.store is None:
+            return []
+        return ["?"] if picture is None else self.store.left_over(picture)
 
     def picture(self) -> Picture | None:
         if self.store is None:
             return None
         try:
             return self.store.picture()
-        except psycopg.OperationalError:
+        except Unreadable:
             return None
+
+    def _look_again(self, now: Picture | None = None) -> None:
+        """What has changed since the last step although nobody asked for anything. Sessions come and go by themselves."""
+        if self._watched is not None:
+            step, then = self._watched
+            self._watched = None
+            now = now or self.picture()
+            if now is not None:
+                step.later = plain(difference(of_companies(then), of_companies(now), self.objects))
 
     def run(self) -> list[Case]:
         self.connector.sign_in_everybody()
@@ -142,14 +158,15 @@ class Runner:
         after the last time they were refused?
         """
         answers = [answer for case in cases for step in case.steps for answer in step.answers]
-        known = {answer.do for answer in answers if answer.who is None}
+        known = {(answer.do, answer.target) for answer in answers if answer.who is None}
         self.reset()
         sent = []
         for who in self.policy.people:
             mine = [answer for answer in answers if answer.who == who]
             for _, do, on, extra in self._permitted(by=who) if mine else []:
-                if do not in known:
-                    known.add(do)
+                asked = (do, self._target(do, on, extra))
+                if asked not in known:
+                    known.add(asked)
                     sent.append(self.connector.call(None, do, on, extra, self.start))
                 sent.append(self.connector.call(who, do, on, extra, self.start))
                 if sent[-1].outcome is Outcome.ALLOWED:
@@ -215,7 +232,8 @@ class Runner:
         assert self.policy.matrix
         person = self.policy.matrix.companies[company][actor]
         on, operation, expected = _object(company, row.on), self.policy.operations[row.do], row.expect[actor]
-        step = StepResult(number=1, companies=[company], expected=expected, from_the_start=self.reset())
+        step = StepResult(number=1, companies=[company], expected=expected)
+        self._reset_before(step)
         if expected is Outcome.ALLOWED:
             step.expected_changes = _changes(company, operation, None)
             step.must_show = [shown_object(shown, on) for shown in operation.shows]
@@ -228,7 +246,7 @@ class Runner:
 
     def _scenario(self, name: str, scenario: Scenario) -> Case:
         case = Case(id=name, kind="scenario")
-        from_the_start = self.reset()
+        left_over = self.reset()
         ended: set[str] = set()
         for number, step in enumerate(scenario.steps, start=1):
             if step.lab:
@@ -238,23 +256,29 @@ class Runner:
                 case.steps.append(StepResult(number=number, read_store=False))
                 continue
             result = self._expectation(number, step)
-            result.from_the_start = from_the_start
+            result.from_the_start, result.left_over = not left_over, left_over
             self._observe(result, {call.who for call in step.calls}, self._sender(step))
+            self.connector.left |= set(step.leaves.items())
+            self.connector.left -= set(step.returns.items())
             ended |= {call.who for call in step.calls if self.policy.operations[call.do].ends_session}
             case.steps.append(result)
+        self._look_again()
         if self.store:
             for number, fact in enumerate(scenario.facts, start=1):
                 result_of_fact = FactResult(number=number, equals=fact.equals, at_least=fact.at_least)
                 try:
                     result_of_fact.value = self.store.number(fact.sql, self.objects.names())
-                except psycopg.Error as problem:
-                    result_of_fact.error = problem.diag.message_primary or type(problem).__name__
-                except (LookupError, ValueError) as problem:
+                except QueryFailed as problem:
                     result_of_fact.error = str(problem)
                 case.facts.append(result_of_fact)
+        self.connector.left.clear()
         for person in ended:  # who has signed out here signs in again for the next one
             self.connector.forget(person)
         return case
+
+    def _reset_before(self, step: StepResult) -> None:
+        step.left_over = self.reset()
+        step.from_the_start = not step.left_over
 
     def _sender(self, step: Step) -> Callable[[], list[Any]]:
         if step.together:
@@ -279,13 +303,16 @@ class Runner:
             self.connector.client(person)
         step.read_store = self.store is not None
         before = self.picture()
+        self._look_again(before)
         step.answers = send()
         after = self.picture()
+        for answer in step.answers:
+            answer.present = before is not None and home(before, self.objects, answer.target) is not None
         if before is not None and after is not None:
             step.changes = plain(difference(before, after, self.objects))
-        for answer in step.answers:
-            identifier = self.objects.identifier(answer.target)
-            answer.present = before is not None and shows(before, identifier)
+            for answer in step.answers:
+                answer.hit = was_hit(before, after, self.objects, answer, step.expected_changes)
+            self._watched = (step, after)
         self._ask_a_witness(step)
 
     # --- The database without the server -------------------------------------------------------------------------------
@@ -293,7 +320,8 @@ class Runner:
     def _database_case(self, name: str) -> Case:
         assert self.lab is not None
         check = self.policy.database[name]
-        step = StepResult(number=1, from_the_start=self.reset())
+        step = StepResult(number=1)
+        self._reset_before(step)
         names = self.objects.names()
         for call in check.prepare:
             self.connector.call(call.who, call.do, call.on, call.values, self.start)
@@ -301,7 +329,7 @@ class Runner:
                 self.connector.forget(call.who)
         case = Case(id=name, kind="database", actor=check.who, steps=[step])
         if check.given and self.store:
-            with suppress(psycopg.Error, LookupError):
+            with suppress(QueryFailed):
                 case.given = self.store.number(check.given, names)
         session = self.lab.session_of(self.connector.client(check.who).cookies) if check.who else None
         case.signed_in = session is None or knows(self.lab.access.app, session)

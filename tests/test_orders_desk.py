@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
+import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -14,6 +17,8 @@ from psycopg.conninfo import make_conninfo
 
 from access_review.lab import OrdersDesk
 from conftest import Person, member_change
+from orders_desk.api import Attempts, create_app, harmless
+from orders_desk.db import Database
 
 
 def test_sign_in_does_not_say_what_was_wrong(lab: OrdersDesk) -> None:
@@ -82,7 +87,7 @@ def test_a_refund_never_exceeds_the_order(sign_in) -> None:
     assert omar.ask("POST", refunds, amount_cents=40000, reason="x", request_key="first-request")[0] == 201
     assert omar.ask("POST", refunds, amount_cents=8001, reason="x", request_key="second-request") == (409, "refund_exceeds_amount")
     assert omar.ask("POST", refunds, amount_cents=8000, reason="x", request_key="second-request")[0] == 201
-    assert omar.ask("PATCH", omar.order("cedar.sent"), version=3, amount_cents=47999)[0] == 409
+    assert omar.ask("PATCH", omar.order("cedar.sent"), version=3, amount_cents=48001) == (409, "amount_is_fixed")
 
 
 def test_a_request_key_belongs_to_one_refund(sign_in) -> None:
@@ -299,3 +304,117 @@ def test_sending_needs_its_own_permission_in_the_database_too(sign_in, lab: Orde
                     server.execute("UPDATE app.orders SET status = 'sent' WHERE id = %s", order)
         finally:
             admin.execute("INSERT INTO app.role_permissions (role, permission) VALUES (%s, %s)", taken)
+
+
+# --- What an audit of this repository found, so that it does not come back ---------------------------------------------
+
+
+def test_the_amount_is_fixed_once_an_order_is_sent(sign_in, store: psycopg.Connection, lab: OrdersDesk) -> None:
+    """Otherwise a manager could raise it first and then pay out more than was ever charged."""
+    nour = sign_in("nour")
+    assert nour.ask("PATCH", nour.order("cedar.sent"), version=1, amount_cents=48001) == (409, "amount_is_fixed")
+    assert nour.ask("PATCH", nour.order("cedar.sent"), version=1, note="Second delivery", amount_cents=48000)[0] == 200
+    assert nour.ask("PATCH", nour.order("cedar.draft"), version=1, amount_cents=5)[0] == 200
+    told = store.execute("SELECT detail->>'amount_cents' FROM app.events ORDER BY id").fetchall()
+    assert told == [("48000",), ("5",)]
+
+
+def test_signing_out_waits_for_a_write_that_has_begun(sign_in, lab: OrdersDesk, store: psycopg.Connection) -> None:
+    omar = sign_in("omar")
+    session = lab.session_of(omar.http.cookies)
+    with psycopg.connect(lab.access.app) as server, ThreadPoolExecutor(1) as pool:
+        server.execute("SELECT set_config('app.session', %s, true)", [session])
+        assert server.execute("SELECT app.may_write(%s, 'orders.edit_draft')", [omar.company]).fetchone() == (True,)
+        leaving = pool.submit(omar.ask, "DELETE", "/api/session")
+        time.sleep(0.3)
+        assert not leaving.done()
+        server.execute("UPDATE app.orders SET note = 'x' WHERE id = %s", [lab.data.orders["cedar.draft"]])
+        server.commit()
+        assert leaving.result(timeout=10)[0] == 204
+    assert store.execute("SELECT actor_id FROM app.events").fetchall() == [(lab.data.people["omar"],)]
+
+
+def test_nothing_is_written_with_a_session_that_has_ended(sign_in, lab: OrdersDesk) -> None:
+    omar = sign_in("omar")
+    session = lab.session_of(omar.http.cookies)
+    assert omar.ask("DELETE", "/api/session")[0] == 204
+    with psycopg.connect(lab.access.app) as server:
+        server.execute("SELECT set_config('app.session', %s, true)", [session])
+        assert server.execute("SELECT app.may_write(%s, 'orders.edit_draft')", [omar.company]).fetchone() == (False,)
+
+
+def test_guessing_a_password_ends_after_a_few_tries(desk: OrdersDesk) -> None:
+    database = Database(desk.access.app)
+
+    async def guess() -> None:
+        # A server of its own: the other tests still have to sign in.
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(create_app(database)), base_url="http://127.0.0.1") as browser:
+
+            async def sign_in(email: str, password: str) -> httpx.Response:
+                return await browser.post("/api/session", json={"email": email, "password": password})
+
+            for address in (desk.data.email("omar"), "nobody@example.com"):
+                tries = [(await sign_in(address, "wrong")).status_code for _ in range(12)]
+                assert tries == [401] * 10 + [429] * 2
+            # Not even the right one is tried now, and in capitals it is the same address. Somebody else can still sign in.
+            right = desk.sign_in_values["omar"]
+            assert (await sign_in(right["email"].upper(), right["password"])).json() == {"code": "too_many_attempts"}
+            assert (await sign_in(**desk.sign_in_values["layla"])).status_code == 201
+
+    try:
+        asyncio.run(guess())
+    finally:
+        database.close()
+
+
+def test_failed_tries_are_forgotten_in_time_and_after_success() -> None:
+    attempts = Attempts(limit=2, seconds=0.2, remembered=3)
+    who = ("omar@example.com", "127.0.0.1")
+    attempts.failed(who)
+    attempts.succeeded(who)
+    attempts.failed(who)
+    assert not attempts.too_many(who)
+    attempts.failed(who)
+    assert attempts.too_many(who)
+    time.sleep(0.25)
+    assert not attempts.too_many(who)
+    for number in range(10):
+        attempts.failed((str(number), ""))
+    assert len(attempts._failed) == 3
+
+
+def test_a_huge_request_is_not_read(lab: OrdersDesk) -> None:
+    big = b'{"email": "' + b"x" * 200_000 + b'", "password": "x"}'
+
+    def in_pieces():
+        yield from (big[at : at + 10_000] for at in range(0, len(big), 10_000))
+
+    for content in (big, in_pieces()):  # with a length in front, and without
+        answer = httpx.post(f"{lab.base_url}/api/session", content=content, headers={"Content-Type": "application/json"}, trust_env=False)
+        assert (answer.status_code, answer.json()) == (413, {"code": "too_large"})
+        assert "content-security-policy" in answer.headers
+
+
+@pytest.mark.parametrize("text", ["=1+1", "a;=1+1", "a; =1+1", "a\n=1+1", "a\t@x", "-1", "x;+1;-2"])
+def test_no_cell_of_the_file_starts_like_a_formula(text: str) -> None:
+    safe = str(harmless(text))
+    assert not re.search(r"(^|[;\t\r\n])\s*[=+\-@]", safe)
+    assert safe.replace("'", "") == text
+
+
+def test_text_that_is_no_formula_stays_as_it_is() -> None:
+    assert [harmless(text) for text in ("a-b", "1 + 1 = 2", "ref 7f; door 3", 5)] == ["a-b", "1 + 1 = 2", "ref 7f; door 3", 5]
+
+
+def test_a_long_list_shows_the_latest_and_the_file_all(sign_in, lab: OrdersDesk) -> None:
+    omar = sign_in("omar")
+    with psycopg.connect(lab.access.admin) as admin:
+        admin.execute("SET session_replication_role = replica")
+        admin.execute(
+            "INSERT INTO app.orders (company_id, number, customer, amount_cents, created_by)"
+            " SELECT %s, n, 'c', 1, %s FROM generate_series(1000, 1599) n",
+            [omar.company, lab.data.people["omar"]],
+        )
+    listed = [order["number"] for order in omar.http.get(omar.path("/orders")).json()]
+    assert listed == list(range(1100, 1600))
+    assert omar.http.get(omar.path("/orders.csv")).text.count("\n") > 600

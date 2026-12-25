@@ -20,7 +20,7 @@ Then copy [`policy.yaml`](../examples/notes-app/policy.yaml) and change it part 
 
 ## The parts
 
-**`outcomes`** says what your app's status codes mean. If it answers 403 where another would answer 404, write `hidden: [403]` and choose another code for `refused`, or change the expectations. One code cannot have two meanings. A code that is not listed is reported as "no answer that could be judged", never as passed.
+**`outcomes`** says what your app's status codes mean. If it answers 403 where another would answer 404, write `hidden: [403]` and choose another code for `refused`, or change the expectations. One code cannot have two meanings, unless the text of the answer tells which one it is: `refused: [403, {status: 401, text: Only admins}]` leaves every other 401 to `signed_out`. A code that is not listed is reported as "no answer that could be judged", never as passed.
 
 | | |
 |---|---|
@@ -38,7 +38,7 @@ sign_in:                       # with a request; cookies are kept
   method: POST
   path: /login
   body: {email: "{email}", password: "{password}"}
-  token: access_token          # only if the answer contains a bearer token under this name
+  token: access_token          # only if the answer contains a bearer token under this name; also data.token
 
 people:
   ana:
@@ -51,11 +51,13 @@ people:
     headers: {Authorization: "Bearer ${BEN_TOKEN}"}
 ```
 
-`${NAME}` is read from the environment. What people sign in with is never written to the results.
+`${NAME}` is read from the environment, and an empty value counts as a missing one. What people sign in with is never written to the results.
+
+If your app has a sign-in that a simple request cannot do, sign in with a browser and give the cookie: `headers: {Cookie: "session=${ANA_SESSION}"}`.
 
 Everybody needs at least one thing somewhere in the policy that they are permitted to read and that needs a session. Otherwise their refusals prove nothing, because they may not have been signed in at all, and are reported as inconclusive.
 
-**`objects`** are the records the requests are about, named `company.something`. `company` is the company's identifier in your app, `id` the record's. `mark` is a text that only this record contains; it is searched for in every answer. Other values can be used in requests by their name.
+**`objects`** are the records the requests are about, named `company.something`. `company` is the company's identifier in your app, `id` the record's. `mark` is a text that only this record contains; it is searched for in every answer. `table` names the table of the `storage` that holds the record, if two of them could have a row with the same key. Other values can be used in requests by their name.
 
 A step or row says `on: red.note` for a record and leaves `on` out, or names the company alone, for requests such as listing and creating. To ask for a record of another company under your own address, replace its identifier. Somebody has to be permitted to open that record somewhere in the policy, to show that it is there:
 
@@ -83,17 +85,21 @@ A request that has to be `rejected` should be acceptable but for one thing. Othe
   note: {ar: عمليتا دفع معًا, en: Two payments together}
 ```
 
+If somebody loses a company on the way, say so at that step: `leaves: {nour: cedar}`. From then on its data must not reach them any more, in no answer, until a step says `returns: {nour: cedar}`.
+
 A scenario with `about: work` asks whether permitted work comes out right, and counts for the second question of the report instead of the first.
 
-**`reset`** is a request that puts your test data back. It is sent before every check. Without it, checks run on what the ones before left behind. If there is a `storage`, the review looks whether the data is really back.
+**`reset`** is a request that puts your test data back. It is sent before every check, without a session or as somebody: `reset: {as: ana, method: POST, path: /test/reset}`. Without it, checks run on what the ones before left behind. If there is a `storage`, the review looks whether the data is really back.
 
-**`storage`** lets the review see what really changed, if your app uses PostgreSQL. Give it a login that can only read, and that row level security does not restrict. Each query returns three columns: a key that no other row has, the company, and the content. Rows that belong to no company, such as sessions, return `NULL` as the company.
+**`storage`** lets the review see what really changed, if your app uses PostgreSQL or an SQLite file. For PostgreSQL give it a login that can only read, and that row level security does not restrict. An SQLite file is named as `sqlite:///relative/path.db`, or with four slashes for a path from the root, and is opened for reading only. Each query returns three columns: a key that no other row has, the company, and the content. Rows that belong to no company, such as sessions, return `NULL` as the company.
 
 ```yaml
 storage:
   url: "${REVIEW_DATABASE_URL}"
+  not_reset: [sessions]        # tables that the reset leaves as they are
   tables:
     notes: SELECT id, team_id, to_jsonb(n) FROM notes n
+    sessions: SELECT id, NULL, to_jsonb(s) FROM sessions s
 ```
 
 Leave out columns that a reset or every request sets anew, or the data is never back at its start: `to_jsonb(n) - 'created_at' - 'last_seen'`. Leave out tables that log refused attempts.
@@ -113,4 +119,4 @@ authorization:
   en: Approved by ... until ...
 ```
 
-The text appears in the report. Use test accounts and test data: the review changes records.
+The text appears in the report. Use test accounts and test data: the review changes records. An address without `https` works too, with a warning, because everything can be read on the way.

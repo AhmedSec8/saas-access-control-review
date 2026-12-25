@@ -28,8 +28,10 @@ const state = {
   ...emptyPage(),
   signIn: { email: "", password: "" },
 };
-// One key per refund that has no certain answer yet. Pressing again sends the same key, so it is paid once at most.
+// One key per refund that has no certain answer yet, for each person. Pressing again sends the same key, so it is paid
+// once at most. Once an attempt has got lost, only an answer about this very key settles it.
 const refundKeys = new Map();
+const LISTED = 500; // The server sends no more than these.
 
 function emptyPage() {
   return { orders: null, order: null, members: null, edit: null, entered: null, drafts: new Map(), ...emptyForms() };
@@ -345,6 +347,7 @@ function ordersView(company) {
     ]),
     !rows && state.loading && loading(),
     rows?.length === 0 && h("p", {}, t("no_orders")),
+    rows?.length >= LISTED && h("p", { class: "minor", data: { test: "only-latest" } }, say("only_latest", { number: LISTED })),
     rows?.length > 0 &&
       table(t("orders"), ["number", "customer", "note", "amount", "refunded", "status"].map((name) => [name, name]), rows),
   ]);
@@ -377,11 +380,12 @@ function detailHead(title, status) {
   ]);
 }
 
-function orderFields(form, properties = {}) {
+/** [fixed] is for the amount alone: once an order is sent, nobody can change it. */
+function orderFields(form, properties = {}, fixed = false) {
   return [
     field(form, "customer", "customer", { type: "text", ...properties, data: { test: "customer" } }),
     field(form, "note", "note", { rows: 3, ...properties, data: { test: "note" } }),
-    field(form, "amount_cents", "amount", { ...MONEY, ...properties, data: { test: "amount" } }),
+    field(form, "amount_cents", "amount", { ...MONEY, ...properties, ...(fixed ? { readonly: true } : {}), data: { test: "amount" } }),
   ];
 }
 
@@ -409,7 +413,8 @@ function orderView() {
   return [
     detailHead(say("order_title", { number: order.number }), order.status),
     h("form", { novalidate: true, "aria-labelledby": "detail-title", onsubmit: act(saveOrder) }, [
-      orderFields("edit", { readonly: !open, changed }),
+      orderFields("edit", { readonly: !open, changed }, order.status !== "draft"),
+      open && order.status !== "draft" && h("p", { class: "minor" }, t("amount_fixed")),
       state.entered &&
         h("div", { class: "entered", data: { test: "entered" } }, [
           h("p", {}, t("entered")),
@@ -559,15 +564,26 @@ async function refundOrder() {
   if (isChanged()) return tell("unsaved_changes", [{ key: "unsaved_changes" }]);
   const body = sendable("refund", state.refund);
   if (!body) return;
-  const key = refundKeys.get(order.id) ?? crypto.randomUUID();
-  refundKeys.set(order.id, key);
-  const answer = await call("POST", `${orderPath(order)}/refunds`, { ...body, request_key: key });
-  if (!isUnsure(answer)) refundKeys.delete(order.id);
+  const place = refundPlace(order);
+  const attempt = refundKeys.get(place) ?? { key: crypto.randomUUID(), lost: false };
+  refundKeys.set(place, attempt);
+  const answer = await call("POST", `${orderPath(order)}/refunds`, { ...body, request_key: attempt.key });
+  if (isUnsure(answer)) attempt.lost = true;
+  else if (!attempt.lost || answer.ok || answer.code === "request_key_used") refundKeys.delete(place);
   if (!answer.ok) return refused(answer, "refund", turn);
   if (turn === state.turn) state.refund = emptyForms().refund;
   await refresh(turn);
   if (answer.status === 200) tell("saved", [{ key: "done.refund_again" }], "good");
   else done("refund", { amount: amountText(body.amount_cents), number: order.number });
+}
+
+function refundPlace(order) {
+  return `${state.me.id} ${order.id}`;
+}
+
+/** Whether an earlier refund of this order may have been recorded although no answer came. */
+function refundMayBeRecorded() {
+  return Boolean(state.order && state.me && refundKeys.get(refundPlace(state.order))?.lost);
 }
 
 function orderPath(order) {
@@ -782,6 +798,7 @@ function act(work) {
 }
 
 function failure(action) {
+  if (action === "refund" && refundMayBeRecorded()) return [{ key: "maybe.refund" }];
   return known(`not.${action}`) ? [{ key: `not.${action}` }] : [];
 }
 
@@ -797,7 +814,10 @@ async function refused(answer, action, turn, entered = null) {
     return tell(code, [{ key: `code.${code}` }, { key: known(`unsure.${action}`) ? `unsure.${action}` : "unsure.other" }]);
   }
   const form = { edit: "edit", create: "create", refund: "refund" }[action];
-  if (code === "invalid_input" && turn === state.turn) return mark(form, answer.fields, action);
+  if (code === "invalid_input" && turn === state.turn) {
+    if (action === "refund" && refundMayBeRecorded()) await refresh(turn);
+    return mark(form, answer.fields, action);
+  }
   if (turn !== state.turn || code === "other_site") return tell(code, [...failure(action), ...reason(code, action)]);
 
   const before = currentCompany();
@@ -841,7 +861,6 @@ function reason(code, action, before = currentCompany()) {
     return action === "edit" ? [said, { key: "stored" }] : [said];
   }
   if (code === "changed_by_someone_else" && action === "member") return [{ key: "member_changed" }];
-  if (code === "refund_exceeds_amount" && action === "edit") return [{ key: "amount_below_refunded" }, { key: "stored" }];
   if (code === "not_found" && action === "member") return [{ key: "member_gone" }];
   if (code === "changed_by_someone_else" && action === "edit") return [{ key: `code.${code}` }, { key: "entered_below" }];
   return [known(`code.${code}`) ? { key: `code.${code}` } : { key: "code.other", values: { code } }];
@@ -899,12 +918,12 @@ async function signIn({ email, password }) {
 async function signOut() {
   const answer = await call("DELETE", "/api/session");
   if (!answer.ok && answer.status !== 401) return tell(answer.code, [...reason(answer.code, "see"), { key: "unsure.other" }]);
+  refundKeys.clear();
   endSession();
 }
 
 function endSession(parts = null) {
   Object.assign(state, emptyPage(), { me: null, route: {}, errors: {}, turn: state.turn + 1, focus: "title" });
-  refundKeys.clear();
   history.replaceState(null, "", location.pathname);
   render();
   if (parts) tell("not_signed_in", parts);

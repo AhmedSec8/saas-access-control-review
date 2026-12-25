@@ -91,3 +91,50 @@ def test_nothing_that_somebody_typed_becomes_markup(window: Any, sign_in: Any, l
     page = window("sara")
     page.locator("[data-test=order]", has_text=text).wait_for()
     assert page.title() != "run"
+
+
+def test_a_refund_whose_answer_got_lost_is_not_paid_again(window: Any, lab: OrdersDesk, store: psycopg.Connection) -> None:
+    """Also if the next attempt is refused for something else, such as a reason that is too long, or an ended session."""
+    page = window("nour", f"{lab.data.companies['cedar']}/orders/{lab.data.orders['cedar.sent']}")
+    refunds = "**/refunds"
+
+    def lose_the_answer(route: Any) -> None:
+        route.fetch()
+        route.abort()
+
+    page.route(refunds, lose_the_answer)
+    page.fill("[data-test=refund-amount]", "10")
+    page.fill("[data-test=refund-reason]", "Damaged")
+    page.click("[data-test=refund]")
+    assert said(page) == "network"
+    page.unroute(refunds)
+
+    page.fill("[data-test=refund-reason]", "x" * 201)
+    page.click("[data-test=refund]")
+    assert said(page) == "invalid_input"
+    assert "Nothing was refunded" not in page.inner_text("[data-test=message]")
+    assert page.locator("[data-test=refund-item]").count() == 1  # what has been recorded is in view
+
+    lab.do("expire_session nour")
+    page.fill("[data-test=refund-reason]", "Damaged")
+    page.click("[data-test=refund]")
+    assert said(page) == "not_signed_in"
+    page.click(f"[data-test=sign-in-as][data-email='{lab.data.email('nour')}']")
+    page.wait_for_selector("[data-test=company-name]")
+    page.goto(f"{lab.base_url}/#/{lab.data.companies['cedar']}/orders/{lab.data.orders['cedar.sent']}")
+
+    page.fill("[data-test=refund-amount]", "10")
+    page.fill("[data-test=refund-reason]", "Damaged")
+    page.click("[data-test=refund]")
+    assert said(page) == "saved"
+    assert store.execute("SELECT count(*), sum(amount_cents) FROM app.refunds").fetchone() == (1, 1000)
+
+
+def test_the_amount_of_a_sent_order_cannot_be_typed_over(window: Any, lab: OrdersDesk) -> None:
+    root = f"{lab.data.companies['cedar']}/orders"
+    page = window("nour", f"{root}/{lab.data.orders['cedar.sent']}")
+    assert page.locator("[data-test=amount]").get_attribute("readonly") is not None
+    assert page.locator("[data-test=note]").get_attribute("readonly") is None
+    page.goto(f"{lab.base_url}/#/{root}/{lab.data.orders['cedar.draft']}")
+    page.wait_for_selector("[data-test=send]")
+    assert page.locator("[data-test=amount]").get_attribute("readonly") is None

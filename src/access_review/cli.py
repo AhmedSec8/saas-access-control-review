@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 import sys
 import tempfile
@@ -27,6 +28,7 @@ from .report import Language, access_verdict, languages_of, reasons, render, wor
 
 PASSED, FAILED, COULD_NOT_RUN, NOT_DECIDED = 0, 1, 2, 3
 COMMANDS = ("run", "demo", "render", "findings")
+DATABASE = "ACCESS_REVIEW_DATABASE_URL"
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -58,8 +60,13 @@ def main(arguments: list[str] | None = None) -> int:
 
 def _could_not_run(why: str) -> int:
     sys.stdout.flush()
-    print(why, file=sys.stderr)
+    print(printable(why), file=sys.stderr)
     return COULD_NOT_RUN
+
+
+def printable(text: str) -> str:
+    """Parts of a message can come from the app. A terminal obeys some characters, and could then show another result."""
+    return "".join(char if char == "\n" or char.isprintable() else ascii(char)[1:-1] for char in text)
 
 
 def _stop(number: int, frame: object) -> None:
@@ -89,7 +96,10 @@ def _parser() -> argparse.ArgumentParser:
     review.add_argument("--output", type=Path, default=Path("access-review-report"), help="folder for the report (access-review-report)")
     languages(review)
     review.add_argument("--browser", action="store_true", help="also look at two browser windows of the orders desk (needs playwright)")
-    review.add_argument("--database-url", help="run the orders desk on an empty PostgreSQL database of yours instead of the one that comes along")
+    review.add_argument(
+        "--database-url",
+        help=f"run the orders desk on an empty PostgreSQL database of yours. Better in the environment, as {DATABASE}: others can see this line",
+    )
     review.add_argument("--open", action="store_true", help="open the report when it is ready")
     review.set_defaults(run=_review)
 
@@ -131,8 +141,10 @@ def _review(given: argparse.Namespace) -> int:
 
             check_installed()
         languages = _languages(policy, given.language)
-        print(f"Reviewing {policy.base_url or 'the orders desk, on this computer'}", flush=True)
-        run = review(policy, sha256, database_url=given.database_url, browser=given.browser)
+        print(f"Reviewing {printable(policy.base_url or 'the orders desk, on this computer')}", flush=True)
+        if policy.base_url and policy.base_url.startswith("http:") and not policies.is_local(policy.base_url):
+            print("This address does not encrypt: passwords and data of the test accounts can be read on the way", file=sys.stderr)
+        run = review(policy, sha256, database_url=given.database_url or os.environ.get(DATABASE), browser=given.browser)
     except BaseException:
         with suppress(OSError):
             given.output.rmdir()  # only if there is nothing in it
@@ -149,7 +161,7 @@ def _review(given: argparse.Namespace) -> int:
 def _languages(source: Part, choice: str | None) -> tuple[Language, ...]:
     languages, told = languages_of(source, choice)
     if told:
-        print(told, file=sys.stderr)
+        print(printable(told), file=sys.stderr)
     return languages
 
 
@@ -178,14 +190,14 @@ def _tell(run: Run) -> int:
     print(f"\n  {verdicts.count(Verdict.PASS)} of {len(verdicts)} checks passed in {run.seconds} seconds")
     for case in run.cases:
         if case.verdict is not Verdict.PASS:
-            print(f"  {words[case.verdict]}: {case.id}")
+            print(f"  {words[case.verdict]}: {printable(case.id)}")
             for reason in reasons(run, case)[:3]:
-                print(f"      {reason}")
+                print(f"      {printable(reason)}")
     return FAILED if Verdict.FAIL in verdicts else PASSED if verdicts and set(verdicts) == {Verdict.PASS} else NOT_DECIDED
 
 
 def _demo(given: argparse.Namespace) -> int:
-    with OrdersDesk(given.database_url, port=given.port) as lab:
+    with OrdersDesk(given.database_url or os.environ.get(DATABASE), port=given.port) as lab:
         print(f"The orders desk is open: {lab.base_url}\n")
         for person in lab.demo_people:
             roles = ", ".join(f"{one['role']} at {one['company']}" for one in person["roles"])

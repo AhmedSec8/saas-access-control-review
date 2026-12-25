@@ -71,7 +71,7 @@ CREATE TABLE app.orders (
     updated_at     timestamptz NOT NULL DEFAULT now(),
     UNIQUE (company_id, number),
     UNIQUE (company_id, id),
-    -- Whatever the server does, no more money goes back than came in.
+    -- Whatever the server does, no more money goes back than came in. The amount is fixed once the order is sent.
     CONSTRAINT refund_within_amount CHECK (refunded_cents BETWEEN 0 AND amount_cents)
 );
 
@@ -93,7 +93,7 @@ CREATE TABLE app.refunds (
 CREATE TABLE app.events (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     company_id uuid NOT NULL REFERENCES app.companies,
-    actor_id   uuid REFERENCES app.users,
+    actor_id   uuid NOT NULL REFERENCES app.users,
     kind       text NOT NULL,
     order_id   uuid,
     member_id  uuid,
@@ -122,12 +122,18 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
 $$;
 
 /*
- * The same question before a write. It also holds the membership until the transaction ends. A change of permissions
- * therefore waits for writes that have been decided already, and once it has taken effect no other write can.
+ * The same question before a write. It also holds the session and the membership until the transaction ends. Signing out
+ * and a change of permissions therefore wait for writes that have been decided already, and once they have taken effect
+ * no other write can.
  */
 CREATE FUNCTION app.may_write(company uuid, wanted text) RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
+    PERFORM FROM app.sessions
+    WHERE token_hash = decode(nullif(current_setting('app.session', true), ''), 'hex') AND expires_at > clock_timestamp() FOR KEY SHARE;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
     PERFORM FROM app.memberships WHERE company_id = company AND user_id = app.current_user_id() AND active FOR SHARE;
     RETURN FOUND AND company IN (SELECT app.companies_with(wanted));
 END
@@ -194,6 +200,9 @@ BEGIN
         RAISE EXCEPTION 'status_not_allowed' USING ERRCODE = 'check_violation';
     ELSIF NEW.status IS DISTINCT FROM OLD.status AND NOT (NEW.company_id IN (SELECT app.companies_with('orders.send'))) THEN
         RAISE EXCEPTION 'send_not_allowed' USING ERRCODE = 'insufficient_privilege';
+    ELSIF OLD.status = 'sent' AND NEW.amount_cents <> OLD.amount_cents THEN
+        -- Otherwise whoever may edit and refund could raise the amount first and pay out more than was ever charged.
+        RAISE EXCEPTION 'amount_is_fixed' USING ERRCODE = 'check_violation';
     END IF;
     NEW.version := OLD.version + 1;
     NEW.updated_at := clock_timestamp();
@@ -237,7 +246,7 @@ BEGIN
     END IF;
     INSERT INTO app.events (company_id, actor_id, kind, order_id, detail)
     VALUES (NEW.company_id, app.current_user_id(), what, NEW.id,
-            jsonb_build_object('version', NEW.version, 'refunded_cents', NEW.refunded_cents));
+            jsonb_build_object('version', NEW.version, 'amount_cents', NEW.amount_cents, 'refunded_cents', NEW.refunded_cents));
     RETURN NULL;
 END
 $$;
@@ -360,6 +369,7 @@ CREATE POLICY read ON app.events FOR SELECT TO orders_app
 -- What the guard's functions touch, and nothing more.
 GRANT SELECT ON ALL TABLES IN SCHEMA app TO orders_guard, orders_auditor;
 GRANT INSERT, DELETE ON app.sessions TO orders_guard;
+GRANT UPDATE (expires_at) ON app.sessions TO orders_guard; -- to hold a session; no function changes one
 GRANT INSERT ON app.events TO orders_guard;
 GRANT UPDATE ON app.companies, app.memberships, app.orders TO orders_guard;
 DO $$

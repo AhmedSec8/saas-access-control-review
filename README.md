@@ -41,6 +41,19 @@ access-review demo --open
 
 A report from a real run is in [`docs/sample-report.html`](docs/sample-report.html). Download it and open it in a browser.
 
+## On an app that somebody else wrote
+
+A review that only ever looks at its own app proves little. So it also runs on [VAmPI](https://github.com/erev0s/VAmPI), a public training API with known mistakes and a switch that corrects most of them:
+
+| | With its mistakes | Corrected mode |
+|---|---|---|
+| Any user can change the password of another | **found** | the other password stays |
+| Any user can read the secret of somebody else's book | **found** | passed |
+| Whoever registers can make themselves an administrator | **found** | passed |
+| One address shows all users with their passwords | **found** | **found**, it is still there |
+
+These are the four mistakes about permissions in VAmPI's own list. The review also found one that is not in it: a change of somebody else's e-mail address is answered with success and changes one's own. [The policy, all results and how to repeat it](examples/vampi). The same run is part of the tests on every push.
+
 ## What it checks
 
 | | |
@@ -58,7 +71,7 @@ Being refused proves nothing by itself: the person may not have been signed in, 
 
 The report also has a section for **what looked like a finding and was dismissed**, with the evidence for each, and maps the results to [OWASP ASVS 5.0.0](https://github.com/OWASP/ASVS).
 
-[How it works, and what it does not cover](docs/METHOD.md)
+[How it works, and what it does not cover](docs/METHOD.md) · [Threat model](docs/threat-model.md)
 
 ## Use it on your app
 
@@ -76,7 +89,7 @@ rows:
 access-review run --policy my-app.yaml
 ```
 
-The app can be written in anything that speaks HTTP. [`examples/notes-app`](examples/notes-app) is a complete example that has nothing in common with the orders desk, and [docs/OWN-APP.md](docs/OWN-APP.md) explains every part of the file.
+The app can be written in anything that speaks HTTP. If it stores its data in PostgreSQL or SQLite, the review can also see what a request really changed. [`examples/notes-app`](examples/notes-app) is a small complete example, [`examples/vampi`](examples/vampi) a larger one, and [docs/OWN-APP.md](docs/OWN-APP.md) explains every part of the file.
 
 A policy can name an app on your own computer. For any other address it must say who allowed the review.
 
@@ -96,9 +109,10 @@ The first command creates a file to fill in, the second makes the report from it
 ```sh
 access-review --language ar          # report in one language
 access-review --browser              # adds two browser windows with pictures
-access-review --database-url postgresql://admin:...@127.0.0.1/empty_database
 access-review render access-review-report/results.json
 ```
+
+To run the orders desk on a PostgreSQL server of your own, put the address of an empty database into the variable `ACCESS_REVIEW_DATABASE_URL`, with the login of an administrator. There is an option `--database-url` as well, but other users of the computer can see a password in a command.
 
 `--browser` needs Chrome or Edge and one more package: `pip install playwright`. The variable `ACCESS_REVIEW_BROWSER` can name another Chromium.
 
@@ -112,4 +126,4 @@ cd saas-access-control-review
 uv run pytest
 ```
 
-All companies, people and orders are made up. Passwords are new in every run. MIT licence; the fonts are [IBM Plex](https://github.com/IBM/plex) under the SIL Open Font License.
+All companies, people and orders are made up. Passwords are new in every run. MIT licence; the fonts are [Noto Naskh Arabic](https://github.com/notofonts/arabic) and [Arimo](https://github.com/googlefonts/arimo) under the SIL Open Font License.

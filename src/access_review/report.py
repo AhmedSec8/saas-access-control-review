@@ -78,6 +78,10 @@ class Speaker:
     def date(self, moment: datetime) -> str:
         return str(self.texts["date"]).format(day=moment.day, month=self.texts["months"][moment.month - 1], year=moment.year)
 
+    def apart(self, value: object) -> Markup:
+        """A text that may end with a Latin name: what follows must not join it."""
+        return Markup('<span dir="{}">{}</span>').format(self.direction, value)
+
     @staticmethod
     def whole(value: object) -> Markup:
         """Kept on one line."""
@@ -101,11 +105,27 @@ class ReviewText(Speaker):
             return escape(self.words(policy.database[case.id].title))
         if case.kind == "screen" and policy.screen:
             return escape(self.words(policy.screen.title))
-        assert policy.matrix and case.row and case.actor and case.company
+        if case.kind == "control":
+            answer = case.steps[0].answers[0]
+            who = escape(policy.people[answer.who].name) if answer.who else self("nobody")
+            return Markup("{}: {}").format(self.words(policy.operations[answer.do].title), who)
+        assert case.row
+        return Markup("{}: {}").format(self.row_title(case.row), self.actor(case))
+
+    def actor_title(self, actor: str) -> str:
+        assert self.policy.matrix
+        return next(self.words(one.title) for one in self.policy.matrix.actors if one.id == actor)
+
+    def actors(self, cases: list[Case]) -> Markup:
+        return self.join([escape(self.actor_title(actor)) for actor in dict.fromkeys(case.actor for case in cases) if actor])
+
+    def actor(self, case: Case) -> Markup:
+        """Who asked in one cell of the table."""
+        policy = self.policy
+        assert policy.matrix and case.actor and case.company
         person = policy.matrix.companies[case.company][case.actor]
-        actor = next(self.words(actor.title) for actor in policy.matrix.actors if actor.id == case.actor)
-        who = Markup("{} ({})").format(actor, policy.people[person].name) if person else escape(actor)
-        return Markup("{}: {}").format(self.row_title(case.row), who)
+        actor = self.actor_title(case.actor)
+        return Markup("{} ({})").format(actor, policy.people[person].name) if person else escape(actor)
 
     def row_title(self, row: str) -> str:
         assert self.policy.matrix
@@ -134,7 +154,7 @@ class ReviewText(Speaker):
             values = {key: self(f"outcome.{value}") for key, value in values.items()}
         elif problem.code == "counts":
             values = {key: self.counts(value) for key, value in problem.values.items()}
-        elif problem.code in ("store", "other_company"):
+        elif problem.code in ("store", "other_company", "later", "still_at_work"):
             values = {key: self.changes(value) for key, value in problem.values.items()}
         elif "objects" in values:
             values = {key: self.join([code(name) for name in value]) for key, value in problem.values.items()}
@@ -174,6 +194,8 @@ class ReviewText(Speaker):
                     rest.append(self.fact(self.words(on_screen.title), self.seen(seen), self.seen(on_screen.expect)))
         if len(case.steps) < (len(scenario.steps) if scenario else 0 if case.kind == "screen" else 1):
             rest.append(self("problem.missing_steps"))
+        if scenario and len(case.facts) < len(scenario.facts):
+            rest.append(self("problem.missing_facts"))
         if rest:
             found.append({"note": None, "number": None, "problems": rest, "answers": []})
         return found
@@ -192,7 +214,7 @@ class ReviewText(Speaker):
 
 
 # Proof that somebody got at something, whatever the step was about.
-REACHED = {"leaked", "reveals_existence", "other_company"}
+REACHED = {"leaked", "reveals_existence", "other_company", "other_record", "later"}
 
 
 def _is_about_access(case: Case, policy: Policy) -> bool:
@@ -231,7 +253,11 @@ def work_verdict(run: Run) -> Verdict:
 
 
 def _is_cut_short(case: Case, policy: Policy) -> bool:
-    return len(case.steps) < (len(policy.scenarios[case.id].steps) if case.kind == "scenario" else 1)
+    """Whether a step or a value that the policy asks for was never observed."""
+    if case.kind != "scenario":
+        return not case.steps
+    scenario = policy.scenarios[case.id]
+    return len(case.steps) < len(scenario.steps) or len(case.facts) < len(scenario.facts)
 
 
 def only_another_answer(run: Run) -> bool:
@@ -283,6 +309,18 @@ def reasons(run: Run, case: Case) -> list[str]:
     return [html.unescape(re.sub(r"<[^>]+>", "", text)) for text in dict.fromkeys(found)]
 
 
+def troubles(run: Run) -> list[list[Case]]:
+    """What did not pass. The cells of one line of the table that went wrong in the same way belong together."""
+    groups: dict[tuple[object, ...], list[Case]] = {}
+    for case in run.cases:
+        if case.verdict in (Verdict.FAIL, Verdict.INCONCLUSIVE):
+            codes = frozenset(problem.code for step in case.steps for problem in step.problems) - {"leaked"}
+            alike = (case.row, case.verdict, codes) if case.kind == "matrix" else (case.kind, case.id)
+            groups.setdefault(alike, []).append(case)
+    # The first case is shown in full, so it is the one with most to tell.
+    return [sorted(cases, key=lambda case: -sum(len(step.problems) for step in case.steps)) for cases in groups.values()]
+
+
 def cells(run: Run, row: str) -> list[dict[str, Any]]:
     """One cell for each actor. If the companies differ, the one that went wrong is shown."""
     assert run.policy.matrix
@@ -300,12 +338,16 @@ def cells(run: Run, row: str) -> list[dict[str, Any]]:
 
 
 def fonts() -> Markup:
+    """
+    Ordinary letters, and the same ones on every computer: the Naskh of printed Arabic, and a Latin with the shapes and widths
+    of Arial. Both are free. Naskh letters are small for their size, so they are drawn a little larger beside Latin ones.
+    """
     rules = []
     for family, weight, name in (
-        ("IBM Plex Sans Arabic", 400, "IBMPlexSansArabic-Regular"),
-        ("IBM Plex Sans Arabic", 600, "IBMPlexSansArabic-SemiBold"),
-        ("IBM Plex Sans", 400, "IBMPlexSans-Regular-Latin1"),
-        ("IBM Plex Sans", 600, "IBMPlexSans-SemiBold-Latin1"),
+        ("Noto Naskh Arabic", "400;size-adjust:112%", "NotoNaskhArabic-Regular"),
+        ("Noto Naskh Arabic", "700;size-adjust:112%", "NotoNaskhArabic-Bold"),
+        ("Arimo", "400", "Arimo-Regular"),
+        ("Arimo", "700", "Arimo-Bold"),
     ):
         data = base64.b64encode(files(__package__).joinpath(f"fonts/{name}.woff2").read_bytes()).decode()
         rules.append(f'@font-face{{font-family:"{family}";font-weight:{weight};src:url(data:font/woff2;base64,{data}) format("woff2")}}')
@@ -341,7 +383,7 @@ def render(run: Run, languages: tuple[Language, ...] = LANGUAGES) -> str:
         started=datetime.fromisoformat(run.started_at),
         answers=[("access", access, headline(run, "access", access)), ("work", work, headline(run, "work", work))],
         passed=sum(case.verdict is Verdict.PASS for case in run.cases),
-        troubled=[case for case in run.cases if case.verdict in (Verdict.FAIL, Verdict.INCONCLUSIVE)],
+        troubled=troubles(run),
         kinds=kinds,
         legend=legend(run),
         cells=cells,

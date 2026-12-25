@@ -29,8 +29,12 @@ class Answer(Entry):
     on: str
     target: str
     """The record that was asked for: its name in the policy, or its identifier if the policy has no name for it."""
+    session: int = 1
+    """Which of the person's sessions it was sent with. Another one proves nothing about this one."""
     present: bool = False
     """Whether the store showed this record right before."""
+    hit: bool | None = None
+    """Whether this very record changed, where the store has a row for it and a change was expected there."""
     method: str
     path: str
     body: dict[str, Any] | None = None
@@ -78,9 +82,13 @@ class StepResult(Entry):
     witness: Answer | None = None
     """Somebody permitted who opened the same record right after a refusal, if the store could not tell that it was there."""
     changes: Changes | None = None
+    later: Changes = {}
+    """What else changed until the next step or the end of the test, although nobody asked for anything."""
     read_store: bool = True
     from_the_start: bool = True
     """Whether the stored data was back at its start before this step, where that is known."""
+    left_over: list[str] = []
+    """The tables that were not."""
     verdict: Verdict = Verdict.NOT_RUN
     problems: list[Problem] = []
 
@@ -96,7 +104,8 @@ class FactResult(Entry):
 
 class Case(Entry):
     id: str
-    kind: Literal["matrix", "scenario", "database", "screen"]
+    kind: Literal["matrix", "scenario", "database", "screen", "control"]
+    """"control" is only there if something went wrong where nobody had asked: private data without a session."""
     company: str | None = None
     actor: str | None = None
     row: str | None = None

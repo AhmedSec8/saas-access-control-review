@@ -100,6 +100,7 @@ def test_the_stored_data_decides_and_not_only_the_answer() -> None:
     data["matrix"]["rows"] = {name: data["matrix"]["rows"][name] for name in ("edit_draft", "list_orders")}
     data["operations"] = {name: data["operations"][name] for name in ("edit_order", "list_orders")}
     data["storage"]["tables"] = {name: data["storage"]["tables"][name] for name in ("orders", "events", "memberships")}
+    data["storage"]["not_reset"] = []
     run = review(Policy.model_validate(data), "")
     failed = {case.actor for case in run.cases if case.verdict is Verdict.FAIL}
     assert failed == {"owner", "manager", "staff"}

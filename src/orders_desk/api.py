@@ -5,7 +5,11 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import re
 import secrets
+import threading
+import time
+from collections import OrderedDict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from importlib import resources
@@ -20,6 +24,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .db import Connection, Database
 
@@ -28,6 +33,10 @@ SESSION_MINUTES = 60
 PASSWORDS = argon2.PasswordHasher()
 # Checked when the address is unknown, so that an unknown address takes as long as a wrong password.
 NOBODY = PASSWORDS.hash(secrets.token_urlsafe(16))
+# Each check takes a lot of memory on purpose, so only a few run at the same time.
+CHECKING = threading.BoundedSemaphore(4)
+BODY_BYTES = 64 * 1024
+LISTED = 500
 
 
 class Refusal(Exception):
@@ -41,12 +50,14 @@ class Refusal(Exception):
 NOT_SIGNED_IN = (401, "not_signed_in")
 NOT_FOUND = (404, "not_found")
 NOT_ALLOWED = (403, "not_allowed")
+TOO_MANY_ATTEMPTS = (429, "too_many_attempts")
 
 # What the database refuses by itself, and what that means for the caller.
 RULES = {
     "refund_within_amount": (409, "refund_exceeds_amount"),
     "refund_needs_sent_order": (409, "refund_needs_sent_order"),
     "order_closed": (409, "order_closed"),
+    "amount_is_fixed": (409, "amount_is_fixed"),
     "last_owner": (409, "last_owner"),
     "not_grantable": (422, "not_grantable"),
 }
@@ -114,6 +125,64 @@ class MemberChange(Input):
     extra_permissions: Annotated[list[str], Field(max_length=20)] = []
 
 
+class Attempts:
+    """
+    Failed sign-ins of the last minutes, for each address and the computer they came from.
+
+    An address that nobody has is counted like any other, so the limit tells nothing about who has an account. Kept in
+    memory: there is one server, and a restart forgets them.
+    """
+
+    def __init__(self, limit: int = 10, seconds: float = 600, remembered: int = 10_000) -> None:
+        self._limit, self._seconds, self._remembered = limit, seconds, remembered
+        self._failed: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def too_many(self, who: tuple[str, str]) -> bool:
+        with self._lock:
+            times = self._failed.get(who, deque())
+            while times and times[0] < time.monotonic() - self._seconds:
+                times.popleft()
+            return len(times) >= self._limit
+
+    def failed(self, who: tuple[str, str]) -> None:
+        with self._lock:
+            self._failed.setdefault(who, deque(maxlen=self._limit)).append(time.monotonic())
+            self._failed.move_to_end(who)
+            while len(self._failed) > self._remembered:
+                self._failed.popitem(last=False)
+
+    def succeeded(self, who: tuple[str, str]) -> None:
+        with self._lock:
+            self._failed.pop(who, None)
+
+
+class SmallBodies:
+    """Reads a request before the app does, and no further than the largest one that makes sense here."""
+
+    def __init__(self, app: ASGIApp, limit: int = BODY_BYTES) -> None:
+        self._app, self._limit = app, limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        messages: deque[Message] = deque()
+        size, more = 0, True
+        while more:
+            messages.append(await receive())
+            size += len(messages[-1].get("body", b""))
+            if size > self._limit:
+                await JSONResponse({"code": "too_large"}, 413)(scope, receive, send)
+                return
+            more = messages[-1].get("more_body", False)
+
+        async def again() -> Message:
+            return messages.popleft() if messages else await receive()
+
+        await self._app(scope, again, send)
+
+
 ORDER_FIELDS = "id, company_id, number, customer, note, amount_cents, refunded_cents, status, version, updated_at"
 
 
@@ -126,6 +195,8 @@ def create_app(database: Database, *, demo_people: list[dict[str, Any]] | None =
         database.close()
 
     app = FastAPI(title="Orders desk", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url="/api/openapi.json")
+    attempts = Attempts()
+    app.add_middleware(SmallBodies)
     # Without this, a page on another site could reach the local server under a name of its own.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts or ["127.0.0.1", "localhost"])
 
@@ -179,14 +250,20 @@ def create_app(database: Database, *, demo_people: list[dict[str, Any]] | None =
 
     @app.post("/api/session", status_code=201)
     def sign_in(body: SignIn, request: Request, response: Response) -> dict[str, str]:
+        who = (body.email.strip().lower(), request.client.host if request.client else "")
+        if attempts.too_many(who):
+            raise Refusal(*TOO_MANY_ATTEMPTS)
         with database.work() as connection:
-            known = connection.execute("SELECT * FROM app.login_record(%s)", [body.email.strip()]).fetchone()
+            known = connection.execute("SELECT * FROM app.login_record(%s)", [who[0]]).fetchone()
         try:
-            PASSWORDS.verify(known["password_hash"] if known else NOBODY, body.password)
+            with CHECKING:
+                PASSWORDS.verify(known["password_hash"] if known else NOBODY, body.password)
         except argon2.exceptions.VerificationError:
-            raise Refusal(401, "wrong_sign_in") from None
+            known = None
         if known is None:
+            attempts.failed(who)
             raise Refusal(401, "wrong_sign_in")
+        attempts.succeeded(who)
         token = secrets.token_urlsafe(32)
         with database.work() as connection:
             connection.execute("SELECT app.start_session(%s, %s, %s)", [known["user_id"], hashlib.sha256(token.encode()).digest(), SESSION_MINUTES])
@@ -216,8 +293,10 @@ def create_app(database: Database, *, demo_people: list[dict[str, Any]] | None =
 
     @app.get("/api/companies/{company}/orders")
     def list_orders(request: Request, company: UUID) -> list[dict[str, Any]]:
+        """The latest ones. The file has all of them."""
         with member(request, company) as connection:
-            return connection.execute(f"SELECT {ORDER_FIELDS} FROM app.orders WHERE company_id = %s ORDER BY number", [company]).fetchall()
+            latest = f"SELECT {ORDER_FIELDS} FROM app.orders WHERE company_id = %s ORDER BY number DESC LIMIT {LISTED}"
+            return connection.execute(f"SELECT * FROM ({latest}) AS latest ORDER BY number", [company]).fetchall()
 
     @app.get("/api/companies/{company}/orders.csv")
     def export_orders(request: Request, company: UUID) -> Response:
@@ -395,8 +474,11 @@ def changed(row: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def harmless(value: object) -> object:
-    """A spreadsheet runs a cell that starts like a formula."""
-    return "'" + value if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")) else value
+    """
+    A spreadsheet runs a cell that starts like a formula. Where it separates cells with a semicolon, as in many countries, a
+    new cell can also start in the middle of a text.
+    """
+    return re.sub(r"(^|[;\t\r\n])(?=\s*[=+\-@])", r"\1'", value) if isinstance(value, str) else value
 
 
 @contextmanager

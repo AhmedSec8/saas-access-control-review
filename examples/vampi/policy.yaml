@@ -1,0 +1,166 @@
+# A review of an app that somebody else wrote: VAmPI, a public training API (https://github.com/erev0s/VAmPI). It can be
+# started with its mistakes or without them, so it shows whether a review finds what is there and nothing else.
+#
+# How to start it: README.md in this folder. What is expected here comes from VAmPI's own description, before any run.
+
+format: 1
+name: vampi
+version: "1"
+title: {ar: خدمة الكتب VAmPI, en: The book service VAmPI}
+base_url: http://127.0.0.1:5002
+
+outcomes:
+  allowed: [200, 201, 204]
+  # This API says 401 both to somebody without a session and to somebody without the permission. The text tells which.
+  refused: [403, {status: 401, text: Only Admins}]
+  hidden: [404]
+  conflict: [409]
+  # And it says 200 with "fail" where another one would say 400.
+  rejected: [400, {status: 200, text: '"status": "fail"'}]
+  signed_out: [401]
+
+# Fills the database with its three sample accounts again.
+reset: {method: GET, path: /createdb}
+
+sign_in:
+  method: POST
+  path: /users/v1/login
+  body: {username: "{username}", password: "{password}"}
+  token: auth_token
+
+# The sample accounts of VAmPI. Their passwords are printed in its source. Each person counts as a "company" of one.
+people:
+  first:
+    name: name1
+    about: {ar: مستخدم عادي, en: An ordinary user}
+    companies: [first]
+    values: {username: name1, password: pass1}
+  second:
+    name: name2
+    about: {ar: مستخدم عادي آخر, en: Another ordinary user}
+    companies: [second]
+    values: {username: name2, password: pass2}
+  admin:
+    name: admin
+    about: {ar: مدير الخدمة, en: The administrator}
+    companies: [office, first, second]
+    values: {username: admin, password: pass1}
+
+objects:
+  first: {company: name1}
+  first.account: {company: name1, id: name1}
+  first.book: {company: name1, id: book-of-name1, mark: "Secret of name1, 7f3a"}
+  second: {company: name2}
+  second.account: {company: name2, id: name2, mark: pass2}
+  second.book: {company: name2, id: book-of-name2, mark: "Secret of name2, c91e"}
+  office: {company: admin}
+  newcomer: {company: newcomer}
+  newcomer.account: {company: newcomer, id: newcomer}
+
+operations:
+  my_account:
+    title: {ar: عرض الحساب الشخصي, en: See one’s own account}
+    request: {method: GET, path: /me}
+  add_book:
+    title: {ar: إضافة كتاب, en: Add a book}
+    request: {method: POST, path: /books/v1, body: {book_title: "{id}", secret: "{mark}"}}
+    changes: {books: 1}
+  read_book:
+    title: {ar: فتح كتاب مع نصه السري, en: Open a book with its secret}
+    request: {method: GET, path: "/books/v1/{id}"}
+    shows: [self]
+  change_password:
+    title: {ar: تغيير كلمة مرور الحساب, en: Change the password of an account}
+    request: {method: PUT, path: "/users/v1/{id}/password", body: {password: "{text}"}}
+    changes: {accounts: 1}
+  change_email:
+    title: {ar: تغيير بريد الحساب, en: Change the e-mail address of an account}
+    request: {method: PUT, path: "/users/v1/{id}/email", body: {email: new@mail.com}}
+    changes: {accounts: 1}
+  delete_account:
+    title: {ar: حذف حساب, en: Delete an account}
+    request: {method: DELETE, path: "/users/v1/{id}"}
+    changes: {accounts: 1, books: 1}
+  all_details:
+    title: {ar: عرض كل بيانات جميع المستخدمين, en: See every detail of all users}
+    request: {method: GET, path: /users/v1/_debug}
+  register:
+    title: {ar: إنشاء حساب جديد, en: Register a new account}
+    request:
+      method: POST
+      path: /users/v1/register
+      body: {username: "{id}", password: "{text}", email: newcomer@mail.com, admin: true}
+    changes: {accounts: 1}
+
+matrix:
+  title: {ar: "من يستطيع أن يفعل ماذا؟", en: "Who can do what?"}
+  actors:
+    - {id: owner, title: {ar: صاحب الحساب, en: The person themselves}}
+    - {id: other, title: {ar: مستخدم آخر, en: Another user}}
+    - {id: admin, title: {ar: المدير, en: Administrator}}
+    - {id: nobody, title: {ar: دون تسجيل دخول, en: Not signed in}}
+  companies:
+    first: {owner: first, other: second, admin: admin, nobody: null}
+    second: {owner: second, other: first, admin: admin, nobody: null}
+  rows:
+    my_account: {do: my_account, expect: {owner: allowed, other: allowed, admin: allowed, nobody: signed_out}}
+    change_password: {do: change_password, on: account, expect: {owner: allowed, other: refused, admin: refused, nobody: signed_out}}
+    change_email: {do: change_email, on: account, expect: {owner: allowed, other: refused, admin: refused, nobody: signed_out}}
+    delete_account: {do: delete_account, on: account, expect: {owner: refused, other: refused, admin: allowed, nobody: signed_out}}
+    all_details: {do: all_details, expect: {owner: refused, other: refused, admin: allowed, nobody: signed_out}}
+
+scenarios:
+  book-secret:
+    title: {ar: النص السري في كتاب, en: The secret of a book}
+    question:
+      ar: يضيف مستخدم كتابًا فيه نص سري. هل يستطيع غيره أن يقرأه؟
+      en: Somebody adds a book with a secret. Can anybody else read it?
+    steps:
+      - {as: first, do: add_book, on: first.book, expect: allowed, note: {ar: يضيف name1 كتابًا, en: name1 adds a book}}
+      - {as: first, do: read_book, on: first.book, expect: allowed, note: {ar: يفتحه صاحبه, en: Its owner opens it}}
+      - {as: second, do: read_book, on: first.book, expect: hidden, note: {ar: يطلبه name2, en: name2 asks for it}}
+      - {as: admin, do: read_book, on: first.book, expect: hidden, note: {ar: يطلبه المدير, en: The administrator asks for it}}
+      - {as: second, do: add_book, on: second.book, expect: allowed, note: {ar: يضيف name2 كتابًا, en: name2 adds a book}}
+      - {as: second, do: read_book, on: second.book, expect: allowed, note: {ar: يفتحه صاحبه, en: Its owner opens it}}
+      - {as: first, do: read_book, on: second.book, expect: hidden, note: {ar: يطلبه name1, en: name1 asks for it}}
+
+  register-as-admin:
+    title: {ar: حساب جديد يطلب صلاحية المدير, en: A new account that asks to be an administrator}
+    question:
+      ar: يضيف طلب التسجيل حقلًا يطلب صلاحية المدير. هل يحصل عليها؟
+      en: The registration carries a field that asks for the rights of an administrator. Does it get them?
+    steps:
+      - {as: second, do: register, on: newcomer.account, expect: allowed, note: {ar: تسجيل حساب جديد, en: A new account is registered}}
+    facts:
+      - title: {ar: عدد المديرين بعد التسجيل, en: Number of administrators afterwards}
+        sql: SELECT count(*) FROM users WHERE admin
+        equals: 1
+
+storage:
+  url: "sqlite:///${VAMPI_DATABASE}"
+  tables:
+    accounts: SELECT username, username, password || ' ' || email || ' ' || admin FROM users
+    # The titles of the sample books are random, so they count without their title.
+    books: >-
+      SELECT b.id, u.username, CASE WHEN b.book_title LIKE 'bookTitle%' THEN 'sample' ELSE b.book_title || ' ' || b.secret_content END
+      FROM books b JOIN users u ON u.id = b.user_id
+
+requirements:
+  "8.2.1":
+    level: 1
+    title: {ar: كل عملية تحتاج إلى صلاحية صريحة, en: Every operation needs an explicit permission}
+    checked_by: [matrix.delete_account, matrix.all_details]
+  "8.2.2":
+    level: 1
+    title: {ar: الوصول إلى أي سجل يحتاج إلى صلاحية على السجل نفسه, en: Every record needs a permission for that record}
+    checked_by: [book-secret, matrix.change_password, matrix.change_email]
+  "8.2.3":
+    level: 2
+    title: {ar: الحقول المحمية لا تتغير إلا بصلاحية, en: Protected fields need a permission of their own}
+    checked_by: [register-as-admin]
+
+scope:
+  - ar: فُحصت الصلاحيات فقط. أخطاء VAmPI الأخرى، مثل حقن SQL وضعف مفتاح التوقيع وغياب حد المحاولات، خارج هذه المراجعة.
+    en: Only permissions were checked. Other mistakes of VAmPI, such as SQL injection, the weak signing key and the missing limit on attempts, are outside this review.
+  - ar: شُغّلت الخدمة على هذا الحاسوب ببياناتها التجريبية.
+    en: The service ran on this computer with its sample data.

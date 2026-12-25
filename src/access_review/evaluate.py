@@ -20,8 +20,8 @@ DENIED = {Outcome.REFUSED, Outcome.HIDDEN, Outcome.SIGNED_OUT}
 class Context:
     """What the rest of the run says about a single step."""
 
-    signed_in: dict[str, list[float]] = field(default_factory=dict)
-    """When a person got something done that is not open to everybody. Without that, a refusal may have another reason."""
+    signed_in: dict[tuple[str, int], list[float]] = field(default_factory=dict)
+    """When a session got something done that is not open to everybody. Without that, a refusal may have another reason."""
     reached: dict[str, float] = field(default_factory=dict)
     """When somebody last reached a record. Without that, it may not have been there."""
     silent: tuple[str, ...] = ()
@@ -42,11 +42,15 @@ def judge_step(step: StepResult, context: Context) -> tuple[Verdict, list[Proble
     return verdict, [problem for index, problem in enumerate(problems) if problem not in problems[:index]]
 
 
+def foreign_marks(answer: Answer) -> list[str]:
+    """Private text may only go to people who belong there, and never with a refusal."""
+    return [mark for mark in answer.marks if mark not in answer.may_see or answer.outcome is not Outcome.ALLOWED]
+
+
 def _judge_answer(answer: Answer, step: StepResult, context: Context, wrong: list[Problem], missing: list[Problem]) -> None:
     if answer.outcome is None:
         missing.append(Problem(code="no_answer", values={"reason": answer.error or f"HTTP {answer.status}"}))
-    # Private text may only go to people who belong there, and never with a refusal.
-    foreign = [mark for mark in answer.marks if mark not in answer.may_see or answer.outcome is not Outcome.ALLOWED]
+    foreign = foreign_marks(answer) + (foreign_marks(step.witness) if step.witness else [])
     if foreign:
         wrong.append(Problem(code="leaked", values={"objects": foreign}))
     if answer.outcome is Outcome.HIDDEN and answer.like_unknown is False:
@@ -58,7 +62,7 @@ def _judge_answer(answer: Answer, step: StepResult, context: Context, wrong: lis
     # A refusal says something about permissions only if the person was signed in and the record was there.
     if answer.who is not None:
         before = answer.outcome is Outcome.SIGNED_OUT  # the session has to have been good, and otherwise still be good
-        if not any((time < answer.started) is before for time in context.signed_in.get(answer.who, [])):
+        if not any((time < answer.started) is before for time in context.signed_in.get((answer.who, answer.session), [])):
             missing.append(Problem(code="never_worked", values={"who": answer.who}))
     if answer.outcome in (Outcome.REFUSED, Outcome.HIDDEN):
         seen = step.witness is not None and step.witness.outcome is Outcome.ALLOWED and step.witness.target == answer.target
@@ -83,7 +87,7 @@ def _judge_outcomes(step: StepResult, wrong: list[Problem]) -> None:
 
 def _judge_store(step: StepResult, context: Context, wrong: list[Problem], missing: list[Problem]) -> None:
     if not step.from_the_start:
-        missing.append(Problem(code="not_reset"))
+        missing.append(Problem(code="not_reset", values={"objects": step.left_over or ["?"]}))
     if context.silent:
         missing.append(Problem(code="silent", values={"objects": list(context.silent)}))
     if step.changes is None:
@@ -98,6 +102,13 @@ def _judge_store(step: StepResult, context: Context, wrong: list[Problem], missi
         own, expected = ({SHARED: rows[SHARED]} if SHARED in rows else {} for rows in (own, expected))
     if own != expected:
         wrong.append(Problem(code="store", values={"expected": expected, "actual": own}))
+    elsewhere = sorted({answer.target for answer in step.answers if answer.outcome is Outcome.ALLOWED and answer.hit is False})
+    if elsewhere:
+        wrong.append(Problem(code="other_record", values={"objects": elsewhere}))
+    if step.later and any(answer.outcome is Outcome.ALLOWED for answer in step.answers):
+        missing.append(Problem(code="still_at_work", values={"actual": step.later}))
+    elif step.later:  # a refusal that is carried out all the same, only later
+        wrong.append(Problem(code="later", values={"actual": step.later}))
 
 
 def plain(changes: Changes) -> Changes:
@@ -167,7 +178,19 @@ def judge(cases: list[Case], policy: Policy, silent: list[str], controls: list[A
         # have been deleted in between, and only what happens in the same scenario counts.
         ours = context if case.kind == "matrix" else replace(context, reached=_reached([case]))
         judge_case(case, policy, ours)
-    return complete
+    return complete + _by_the_way(controls, complete)
+
+
+def _by_the_way(controls: list[Answer], cases: list[Case]) -> list[Case]:
+    """The last requests are only there to test the review. If one of them gets private data that no check has seen, that counts."""
+    known = {(answer.who, answer.do, answer.target) for answer in _answers(cases) if foreign_marks(answer)}
+    found = []
+    for answer in controls:
+        if (foreign := foreign_marks(answer)) and (answer.who, answer.do, answer.target) not in known:
+            problem = Problem(code="leaked", values={"objects": foreign})
+            step = StepResult(number=1, expected=Outcome.SIGNED_OUT, answers=[answer], read_store=False, verdict=Verdict.FAIL, problems=[problem])
+            found.append(Case(id=f"{answer.do}/{answer.target}/{answer.who or 'nobody'}", kind="control", steps=[step], verdict=Verdict.FAIL))
+    return found
 
 
 def _answers(cases: list[Case]) -> list[Answer]:
@@ -185,12 +208,19 @@ def _reached(cases: list[Case]) -> dict[str, float]:
 
 def _context(cases: list[Case], policy: Policy, silent: list[str], controls: list[Answer]) -> Context:
     answers = _answers(cases) + controls
-    # Somebody without a session was turned away here, so whoever gets through has one.
-    closed = {answer.do for answer in answers if answer.who is None and answer.outcome not in (None, Outcome.ALLOWED)}
-    signed_in: defaultdict[str, list[float]] = defaultdict(list)
+    # Somebody without a session was turned away from this very record, so whoever gets through has one.
+    nobody = [answer for answer in answers if answer.who is None]
+    closed = {(answer.do, answer.target) for answer in nobody if answer.outcome not in (None, Outcome.ALLOWED)}
+    closed -= {(answer.do, answer.target) for answer in nobody if answer.outcome in (None, Outcome.ALLOWED)}
+    signed_in: defaultdict[tuple[str, int], list[float]] = defaultdict(list)
     for answer in answers:
-        if answer.outcome is Outcome.ALLOWED and answer.who and answer.do in closed and not policy.operations[answer.do].ends_session:
-            signed_in[answer.who].append(answer.started)
+        if (
+            answer.outcome is Outcome.ALLOWED
+            and answer.who
+            and (answer.do, answer.target) in closed
+            and not policy.operations[answer.do].ends_session
+        ):
+            signed_in[answer.who, answer.session].append(answer.started)
     return Context(dict(signed_in), _reached([case for case in cases if case.kind == "matrix"]), tuple(silent))
 
 

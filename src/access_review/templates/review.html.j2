@@ -1,7 +1,7 @@
 {% extends "shell.html.j2" %}
 {% from "parts.html.j2" import chip, fact %}
 {% block content %}
-<p class="dim">{{ t('review.about', name=t.words(policy.title), date=t.whole(t.date(started))) }}</p>
+<p class="dim">{{ t('review.about', name=t.apart(t.words(policy.title)), date=t.whole(t.date(started))) }}</p>
 <h1>{{ t('review.title') }}</h1>
 
 <div class="answers">
@@ -21,9 +21,14 @@
 
 {% if troubled %}
 <h2>{{ t('problems.heading') }}</h2>
-{% for case in troubled %}
+{% for cases in troubled %}
+{% set case = cases[0] %}
 <section class="case-block">
-<div class="named"><h3>{{ t.title_of(case) }}</h3>{{ chip(t, case.verdict) }}</div>
+<div class="named"><h3>{{ t.title_of(case) if cases|length == 1 else t.row_title(case.row) }}</h3>{{ chip(t, case.verdict) }}</div>
+{% if cases|length > 1 %}
+<p>{{ t('problems.people', people=t.actors(cases)) }}</p>
+<p class="dim">{{ t('problems.example', who=t.actor(case), count=cases|length) }}</p>
+{% endif %}
 {% for part in t.problems_of(case) %}
 {% if part.note %}<p>{{ t('problems.step', number=part.number, note=part.note) }}</p>{% endif %}
 <ul>

@@ -36,6 +36,8 @@ passed_of:
 problems:
   step: "Step {number}: {note}"
   heading: Problems
+  people: "Happened with: {people}"
+  example: "Details of the first of {count} checks: {who}"
   request: Request
 problem:
   outcome: "Expected: {expected}. What happened: {actual}."
@@ -49,7 +51,7 @@ problem:
   not_compared: The answer could not be compared with the one for an identifier that does not exist, so it is not known whether it reveals the record.
   never_worked: "There is no evidence that {who} was signed in when this was refused: nothing that needs a session succeeded for this person afterwards. Add something to the policy that they are permitted to read."
   never_reached: "There is no evidence that the record was there when it was refused: {objects}. Add somebody to the policy who is permitted to open it."
-  not_reset: The data was not back at its start before this test.
+  not_reset: "The data was not back at its start before this test: {objects}."
   silent: "The database showed no row of these tables or companies in the whole review: {objects}. Seeing no change there proves nothing."
   session_unknown: The session of this person was not valid when the query ran, so the result proves nothing.
   fact_error: "This value could not be read from the database: {reason}"
@@ -59,6 +61,11 @@ problem:
   fact: "{title}: {value}. Expected: {equals}."
   database: "The database did not answer as it should: {value}."
   missing_steps: The steps of this test were not completed.
+  other_record: "The app reported success, but this record did not change. Another one did instead: {objects}."
+  later: "It was refused, and this changed all the same soon after: {actual}."
+  still_at_work: "After the answer, this changed without anybody asking: {actual}. The app may still have been at work, so the result is not certain."
+  missing_facts: "A value that the policy asks for was not read from the database."
+nobody: without signing in
 nothing: nothing
 changed: "{table} ({count})"
 
