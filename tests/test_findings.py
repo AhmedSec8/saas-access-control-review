@@ -165,6 +165,9 @@ def test_a_new_file_is_not_a_report_yet(tmp_path: Path, capsys: pytest.CaptureFi
         ("<user_password>abc123</user_password>", "abc123"),
         ("SMTP_PASSWORD=abc123", "abc123"),
         ("user_pin: 123456", "123456"),
+        ("Cookie:\nsid=abc123", "abc123"),
+        ("Authorization:\r\n  Basic abc123", "abc123"),
+        ("__RequestVerificationToken_" + "L2FwcA2" * 20 + "=abc123", "abc123"),
     ],
 )
 def test_secrets_are_hidden(text: str, hidden: str) -> None:
@@ -180,7 +183,7 @@ def test_what_is_not_a_secret_stays() -> None:
     assert findings.hide_secrets("sort -b names.txt") == "sort -b names.txt"
 
 
-@pytest.mark.parametrize("piece", ["a1", "a.", "a-", "x@y.", "token:", "<a:token ", '"a', 'name="password"\n', "://a"])
+@pytest.mark.parametrize("piece", ["a1", "a.", "a-", "x@y.", "token:", "token", "Cookie:\n", "<a:token ", '"a', 'name="password"\n', "://a"])
 def test_long_evidence_does_not_take_minutes(piece: str) -> None:
     text = piece * (20_000 // len(piece))
     begun = time.perf_counter()

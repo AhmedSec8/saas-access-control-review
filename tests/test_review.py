@@ -22,7 +22,7 @@ from access_review.policy import Outcome, Policy, PolicyError
 from access_review.record import Verdict
 from access_review.report import access_verdict, render, work_verdict
 from access_review.runner import Runner, review
-from conftest import EXAMPLE, POLICY
+from conftest import EXAMPLE, POLICY, Wire
 
 
 @pytest.fixture(scope="module")
@@ -318,7 +318,7 @@ def test_the_database_checks_would_notice_each_missing_policy(desk: Any) -> None
 
 def connector(notes: Policy, answer: Any) -> Connector:
     made = Connector(notes, "http://127.0.0.1", Objects(notes.objects, {}), {})
-    made._clients["ana"] = httpx.Client(base_url="http://127.0.0.1", transport=httpx.MockTransport(answer))
+    made._clients["ana"] = httpx.Client(base_url="http://127.0.0.1", transport=Wire(answer))
     return made
 
 

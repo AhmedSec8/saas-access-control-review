@@ -233,7 +233,8 @@ class OrdersDesk:
 
     def _serve(self, listener: socket.socket) -> str:
         app = create_app(db.Database(self.access.app), demo_people=self.demo_people)
-        self._server = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False))
+        # There is no proxy in front of it, so nobody may say with a header that they come from somewhere else.
+        self._server = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False, proxy_headers=False))
         self._thread = threading.Thread(target=self._server.run, args=([listener],), name="orders-desk", daemon=True)
         self._thread.start()
         deadline = time.monotonic() + 30

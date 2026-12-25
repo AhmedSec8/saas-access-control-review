@@ -41,6 +41,8 @@ the tool, listens on 127.0.0.1 and holds made-up data. `tests/`, `examples/` and
 - N2 Guessing passwords from many computers. Reason: the limit counts each address and computer. Source: docs/METHOD.md, "Limits".
 - N3 An order that exists twice after a lost answer. Reason: creating has no request key. Source: docs/METHOD.md, "Limits".
 - N4 A policy that is wrong. Reason: P7 is trusted, and an operation that nobody wrote down is not checked.
+- N5 An app that sends the headers of an answer drop by drop. Each pause ends after 20 seconds and all headers together
+  after 100 KB, but not the whole after 60 seconds. Reason: whoever runs the review sees that it stands still and can stop it.
 
 ## Validation
 - V1 A finding names the person, the request and the line at which a check is missing.
@@ -58,6 +60,7 @@ the tool, listens on 127.0.0.1 and holds made-up data. `tests/`, `examples/` and
   - I4 A request from another site changes nothing. Enforced: `src/orders_desk/api.py` `guard`.
   - I5 Nothing larger than 64 KB is read before it is known who asks. Enforced: `src/orders_desk/api.py` `SmallBodies`.
   - I6 What somebody typed enters the page as text only. Enforced: `src/orders_desk/web/app.js` `h`.
+  - I23 A sign-in is counted before the password is checked, by the address of the connection and not of a header. Enforced: `src/orders_desk/api.py` `Attempts`, `src/access_review/lab.py` `_serve`.
 - sinks: SQL, a CSV file that somebody opens in a spreadsheet, the page
 
 ### S2 The rules in the database
@@ -80,7 +83,7 @@ the tool, listens on 127.0.0.1 and holds made-up data. `tests/`, `examples/` and
   - I12 Missing evidence makes a check inconclusive, never passed. Enforced: `src/access_review/evaluate.py` `judge_step`.
   - I13 The verdicts of a saved run are worked out again from its observations. Enforced: `src/access_review/evaluate.py` `open_run`.
   - I14 The review cannot write to the database of the app. Enforced: `src/access_review/storage.py` `PostgreSQL`, `SQLite`.
-  - I15 An answer has an end: 10 MB and 60 seconds. Enforced: `src/access_review/connector.py` `_read`.
+  - I15 An answer has an end: 10 MB and 60 seconds, looked at after every piece that arrives and before more is unpacked. Enforced: `src/access_review/connector.py` `_read`, `Unpacked`.
 - sinks: requests with the token of a test account, the verdict
 
 ### S4 The policy and the findings

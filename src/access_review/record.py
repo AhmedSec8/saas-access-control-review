@@ -82,8 +82,8 @@ class StepResult(Entry):
     witness: Answer | None = None
     """Somebody permitted who opened the same record right after a refusal, if the store could not tell that it was there."""
     changes: Changes | None = None
-    later: Changes = {}
-    """What else changed until the next step or the end of the test, although nobody asked for anything."""
+    later: Changes | None = {}
+    """What else changed until the next step or the end of the test, although nobody asked for anything. [null] as above."""
     read_store: bool = True
     from_the_start: bool = True
     """Whether the stored data was back at its start before this step, where that is known."""

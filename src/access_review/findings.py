@@ -22,7 +22,7 @@ from .report import LANGUAGES, Language, Speaker, environment
 MASK = "[…]"
 HEADERS = r"(?:(?:proxy-)?authorization|(?:set-)?cookie2?|x-(?:api-key|auth-token|csrf-token|xsrf-token))"
 NAMES = (
-    r"(?:(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|session(?:[_-]?id)?|sessid|credential)[\w-]{0,40}"
+    r"(?:(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|session(?:[_-]?id)?|sessid|credential)[\w-]{0,300}"
     r"|(?<![A-Za-z])(?:pin|pwd|otp|jwt)(?:[_-]\w{0,40})?)"
 )
 # What may stand in front of such a name. Only used after something fixed, and with an end: otherwise a long text without
@@ -32,10 +32,10 @@ QUOTE = r"""\\?["']"""  # also as it looks in JSON inside of JSON
 QUOTED = r"""\\"[^"\\\n]*\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'"""
 SECRETS = [
     # A header: as an option of a command, where it ends with the quote it began with; as a name and a value in quotes; and
-    # raw, where it goes on to the end of the line whatever stands in it.
+    # raw, where it goes on to the end of the line whatever stands in it, also if it only begins on the next one.
     (re.compile(rf"""(?i)(["'])({HEADERS}\s*:\s*)(?:(?!\1)[^\n])+"""), rf"\1\2{MASK}"),
     (re.compile(rf"""(?i)({HEADERS}(?:{QUOTE})?\s*[:,=]\s*)(?:{QUOTED})"""), rf"\1{MASK}"),
-    (re.compile(rf"""(?i)({HEADERS}[ \t]*:[ \t]*)(?!{re.escape(MASK)})[^\s"'][^\n]*"""), rf"\1{MASK}"),
+    (re.compile(rf"""(?i)({HEADERS}[ \t]*:[ \t]*(?:\r?\n[ \t]*)?)(?!{re.escape(MASK)})[^\s"'][^\n]*"""), rf"\1{MASK}"),
     (re.compile(r"""(--(?:header|data-raw)[=\s]+)("[^"]*"|'[^']*')"""), rf"\1{MASK}"),
     (re.compile(r"""((?:--(?:cookie|auth-cred)[=\s]+|(?:^|\s)-b\s*(?=["']?[^\s"'=]+=)))("[^"]*"|'[^']*'|[^\s"']+)"""), rf"\1{MASK}"),
     (re.compile(rf"(?i)({NAMES}(?:{QUOTE})?\s*[:=]\s*)\{{[^}}]*\}}"), rf"\1{MASK}"),

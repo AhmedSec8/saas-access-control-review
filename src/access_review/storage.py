@@ -176,8 +176,9 @@ class Store:
         self._source.close()
 
 
-def of_companies(picture: Picture) -> Picture:
-    return {table: {key: row for key, row in rows.items() if row[0] is not None} for table, rows in picture.items()}
+def without_sessions(picture: Picture, not_reset: list[str]) -> Picture:
+    """Without the rows that come and go by themselves: those of no company in a table that the reset leaves alone."""
+    return {table: {key: row for key, row in rows.items() if row[0] is not None or table not in not_reset} for table, rows in picture.items()}
 
 
 def difference(before: Picture, after: Picture, objects: Objects) -> Changes:

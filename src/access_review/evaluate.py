@@ -105,7 +105,10 @@ def _judge_store(step: StepResult, context: Context, wrong: list[Problem], missi
     elsewhere = sorted({answer.target for answer in step.answers if answer.outcome is Outcome.ALLOWED and answer.hit is False})
     if elsewhere:
         wrong.append(Problem(code="other_record", values={"objects": elsewhere}))
-    if step.later and any(answer.outcome is Outcome.ALLOWED for answer in step.answers):
+    if step.later is None:
+        missing.append(Problem(code="store_not_read"))
+    elif step.later and (step.later.keys() == {SHARED} or any(answer.outcome is Outcome.ALLOWED for answer in step.answers)):
+        # What belongs to no company may also have changed for a reason of its own.
         missing.append(Problem(code="still_at_work", values={"actual": step.later}))
     elif step.later:  # a refusal that is carried out all the same, only later
         wrong.append(Problem(code="later", values={"actual": step.later}))

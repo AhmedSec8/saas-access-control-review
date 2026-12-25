@@ -10,6 +10,7 @@ import json
 import sqlite3
 import threading
 import time
+import tracemalloc
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,6 +29,7 @@ from access_review.record import Answer, Run, StepResult, Verdict
 from access_review.report import access_verdict, render
 from access_review.runner import Runner, review
 from access_review.storage import Store, Unreadable, home, was_hit
+from conftest import Wire
 
 EN = {"en": "x"}
 
@@ -239,11 +241,35 @@ def test_a_refusal_that_is_carried_out_later_fails(shelf: Any) -> None:
     assert (case.steps[0].changes, case.steps[0].later) == ({}, {"red": {"notes": 1}})
 
 
+def test_the_second_look_counts_every_table_that_the_reset_brings_back(shelf: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    def leave(data: dict[str, Any]) -> None:
+        data["storage"]["not_reset"] = ["settings"]
+
+    for change, noticed in ((None, {"shared": {"settings": 1}}), (leave, {})):
+        runner = Runner(shelf(change=change), None)
+        assert runner.store
+        step, then = StepResult(number=1), runner.store.picture()
+        runner._watched = (step, then)
+        runner._look_again({**then, "settings": {}})
+        assert step.later == noticed
+        # And if there is nothing to look at, that is not the same as no change.
+        runner._watched = (step, then)
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "picture", lambda: None)
+            runner._look_again()
+        assert step.later is None
+        runner.close()
+
+
 def test_what_changes_later_is_wrong_after_a_refusal_and_unclear_after_a_success() -> None:
     good = Context({("omar", 1): [0.5, 2]}, {"cedar.sent": 2})
     base: dict[str, Any] = {"who": "omar", "do": "edit", "on": "cedar.sent", "target": "cedar.sent", "method": "PUT", "path": "/", "started": 1}
-    later = {"cedar": {"orders": 1}}
-    for outcome, verdict, code in ((Outcome.REFUSED, "FAIL", "later"), (Outcome.ALLOWED, "INCONCLUSIVE", "still_at_work")):
+    for outcome, later, verdict, code in (
+        (Outcome.REFUSED, {"cedar": {"orders": 1}}, "FAIL", "later"),
+        (Outcome.ALLOWED, {"cedar": {"orders": 1}}, "INCONCLUSIVE", "still_at_work"),
+        (Outcome.REFUSED, {"shared": {"users": 1}}, "INCONCLUSIVE", "still_at_work"),
+        (Outcome.REFUSED, None, "INCONCLUSIVE", "store_not_read"),
+    ):
         step = StepResult(number=1, companies=["cedar"], expected=outcome, answers=[Answer(**base, outcome=outcome)], changes={}, later=later)
         result, problems = judge_step(step, good)
         assert (result.value, [problem.code for problem in problems]) == (verdict, [code])
@@ -405,20 +431,24 @@ def test_one_status_code_can_mean_two_things_if_the_text_tells(shelf: Any) -> No
 
 def answering(policy: Policy, handler: Any) -> Connector:
     made = Connector(policy, "http://127.0.0.1", Objects(policy.objects, {}), {})
-    made._clients["ana"] = httpx.Client(base_url="http://127.0.0.1", transport=httpx.MockTransport(handler))
+    made._clients["ana"] = httpx.Client(base_url="http://127.0.0.1", transport=Wire(handler))
     return made
 
 
 def test_an_answer_without_an_end_does_not_stop_the_review(shelf: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    packed = gzip.compress(b"x" * 11 * 1024 * 1024)
-    made = answering(shelf(), lambda request: httpx.Response(200, headers={"content-encoding": "gzip"}, content=packed))
-    assert made.call("ana", "read", "red.note", {}, 0).error == "AnswerTooLong"
-    made.close()
+    packed = gzip.compress(b"x" * 400 * 1024 * 1024)
+    for headers, error in (({"content-encoding": "gzip"}, "AnswerTooLong"), ({"content-encoding": "gzip, gzip"}, "AnswerNotReadable")):
+        made = answering(shelf(), lambda request, headers=headers: httpx.Response(200, headers=headers, content=iter([packed])))
+        tracemalloc.start()
+        assert made.call("ana", "read", "red.note", {}, 0).error == error
+        assert tracemalloc.get_traced_memory()[1] < 60 * 1024 * 1024
+        tracemalloc.stop()
+        made.close()
 
     def drops() -> Iterator[bytes]:
         while True:
             time.sleep(0.01)
-            yield b"x" * 70_000
+            yield b"x"
 
     monkeypatch.setattr(connectors, "ANSWER_SECONDS", 0.05)
     made = answering(shelf(), lambda request: httpx.Response(200, content=drops()))
@@ -429,9 +459,13 @@ def test_an_answer_without_an_end_does_not_stop_the_review(shelf: Any, monkeypat
 def test_a_packed_answer_is_read_like_any_other(shelf: Any) -> None:
     packed = gzip.compress(json.dumps({"text": "Red plan 7f3a"}).encode())
     headers = {"content-encoding": "gzip", "content-type": "application/json"}
-    made = answering(shelf(), lambda request: httpx.Response(200, headers=headers, content=packed))
+    made = answering(shelf(), lambda request: httpx.Response(200, headers=headers, content=iter([packed[:9], packed[9:]])))
     assert made.call("ana", "read", "red.note", {}, 0).marks == ["red.note"]
     made.close()
+    for wrong in (packed[:-9], packed + packed, b"not packed"):  # nothing of it may go unread
+        made = answering(shelf(), lambda request, wrong=wrong: httpx.Response(200, headers=headers, content=iter([wrong])))
+        assert made.call("ana", "read", "red.note", {}, 0).error == "AnswerNotReadable"
+        made.close()
 
 
 def test_a_token_can_lie_deeper_in_the_answer() -> None:

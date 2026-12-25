@@ -8,6 +8,7 @@ import io
 import json
 import re
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -370,17 +371,36 @@ def test_guessing_a_password_ends_after_a_few_tries(desk: OrdersDesk) -> None:
 def test_failed_tries_are_forgotten_in_time_and_after_success() -> None:
     attempts = Attempts(limit=2, seconds=0.2, remembered=3)
     who = ("omar@example.com", "127.0.0.1")
-    attempts.failed(who)
-    attempts.succeeded(who)
-    attempts.failed(who)
-    assert not attempts.too_many(who)
-    attempts.failed(who)
-    assert attempts.too_many(who)
+    assert attempts.begin(*who)
+    attempts.succeeded(*who)
+    assert [attempts.begin(*who) for _ in range(3)] == [True, True, False]
     time.sleep(0.25)
-    assert not attempts.too_many(who)
+    assert attempts.begin(*who)
     for number in range(10):
-        attempts.failed((str(number), ""))
-    assert len(attempts._failed) == 3
+        attempts.begin("", str(number))
+    assert len(attempts._times) == 3
+
+
+def test_one_computer_cannot_try_address_after_address() -> None:
+    """Otherwise it could go on until the failures of the first one are forgotten."""
+    attempts = Attempts(limit=2, of_a_computer=6)
+    assert [attempts.begin("omar", "here") for _ in range(3)] == [True, True, False]
+    assert sum(attempts.begin(str(number), "here") for number in range(100)) == 4
+    assert attempts.begin("omar", "elsewhere")
+    attempts.succeeded("3", "here")  # what succeeds is taken back, and frees one more
+    assert [attempts.begin(who, "here") for who in ("omar", "layla", "nour")] == [False, True, False]
+
+
+def test_nobody_gets_new_tries_with_a_header_or_by_asking_all_at_once() -> None:
+    with OrdersDesk() as desk, httpx.Client(base_url=desk.base_url, trust_env=False, timeout=60) as http:
+
+        def guess(number: int) -> int:
+            body = {"email": desk.data.email("omar"), "password": "wrong"}
+            return http.post("/api/session", json=body, headers={"X-Forwarded-For": f"192.0.2.{number}"}).status_code
+
+        with ThreadPoolExecutor(30) as together:
+            answers = Counter(together.map(guess, range(60)))
+    assert answers == {401: 10, 429: 50}
 
 
 def test_a_huge_request_is_not_read(lab: OrdersDesk) -> None:
@@ -395,10 +415,10 @@ def test_a_huge_request_is_not_read(lab: OrdersDesk) -> None:
         assert "content-security-policy" in answer.headers
 
 
-@pytest.mark.parametrize("text", ["=1+1", "a;=1+1", "a; =1+1", "a\n=1+1", "a\t@x", "-1", "x;+1;-2"])
+@pytest.mark.parametrize("text", ["=1+1", "a;=1+1", "a; =1+1", "a\n=1+1", "a\t@x", "-1", "x;+1;-2", 'a;"=1+1', 'a; " "@x'])
 def test_no_cell_of_the_file_starts_like_a_formula(text: str) -> None:
     safe = str(harmless(text))
-    assert not re.search(r"(^|[;\t\r\n])\s*[=+\-@]", safe)
+    assert not re.search(r"(^|[;\t\r\n])[\s\"]*[=+\-@]", safe)
     assert safe.replace("'", "") == text
 
 

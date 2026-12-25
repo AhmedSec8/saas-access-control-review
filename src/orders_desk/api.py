@@ -127,34 +127,45 @@ class MemberChange(Input):
 
 class Attempts:
     """
-    Failed sign-ins of the last minutes, for each address and the computer they came from.
+    Sign-ins of the last minutes that failed or are still being checked: for an address from one computer, and for that
+    computer with all the addresses it has tried.
 
     An address that nobody has is counted like any other, so the limit tells nothing about who has an account. Kept in
     memory: there is one server, and a restart forgets them.
     """
 
-    def __init__(self, limit: int = 10, seconds: float = 600, remembered: int = 10_000) -> None:
-        self._limit, self._seconds, self._remembered = limit, seconds, remembered
-        self._failed: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
+    def __init__(self, limit: int = 10, of_a_computer: int = 100, seconds: float = 600, remembered: int = 10_000) -> None:
+        self._limit, self._of_a_computer, self._seconds, self._remembered = limit, of_a_computer, seconds, remembered
+        self._times: OrderedDict[tuple[str | None, str], deque[float]] = OrderedDict()
         self._lock = threading.Lock()
 
-    def too_many(self, who: tuple[str, str]) -> bool:
+    def begin(self, address: str, computer: str) -> bool:
+        """
+        Whether one more may be tried. It is counted before the password is checked: otherwise many that arrive at the same
+        moment would all be let through.
+        """
+        now = time.monotonic()
         with self._lock:
-            times = self._failed.get(who, deque())
-            while times and times[0] < time.monotonic() - self._seconds:
-                times.popleft()
-            return len(times) >= self._limit
+            for who, limit in (((None, computer), self._of_a_computer), ((address, computer), self._limit)):
+                times = self._times.get(who, deque())
+                while times and times[0] < now - self._seconds:
+                    times.popleft()
+                if len(times) >= limit:
+                    return False
+            for who in ((None, computer), (address, computer)):
+                self._times.setdefault(who, deque()).append(now)
+                self._times.move_to_end(who)
+            while len(self._times) > self._remembered:  # takes more than a hundred computers
+                self._times.popitem(last=False)
+            return True
 
-    def failed(self, who: tuple[str, str]) -> None:
+    def succeeded(self, address: str, computer: str) -> None:
         with self._lock:
-            self._failed.setdefault(who, deque(maxlen=self._limit)).append(time.monotonic())
-            self._failed.move_to_end(who)
-            while len(self._failed) > self._remembered:
-                self._failed.popitem(last=False)
-
-    def succeeded(self, who: tuple[str, str]) -> None:
-        with self._lock:
-            self._failed.pop(who, None)
+            mine = self._times.pop((address, computer), deque())
+            everything = self._times.get((None, computer), deque())
+            for moment in mine:
+                if moment in everything:
+                    everything.remove(moment)
 
 
 class SmallBodies:
@@ -250,20 +261,19 @@ def create_app(database: Database, *, demo_people: list[dict[str, Any]] | None =
 
     @app.post("/api/session", status_code=201)
     def sign_in(body: SignIn, request: Request, response: Response) -> dict[str, str]:
-        who = (body.email.strip().lower(), request.client.host if request.client else "")
-        if attempts.too_many(who):
-            raise Refusal(*TOO_MANY_ATTEMPTS)
+        address, computer = body.email.strip().lower(), request.client.host if request.client else ""
         with database.work() as connection:
-            known = connection.execute("SELECT * FROM app.login_record(%s)", [who[0]]).fetchone()
+            known = connection.execute("SELECT * FROM app.login_record(%s)", [address]).fetchone()
+        if not attempts.begin(address, computer):
+            raise Refusal(*TOO_MANY_ATTEMPTS)
         try:
             with CHECKING:
                 PASSWORDS.verify(known["password_hash"] if known else NOBODY, body.password)
         except argon2.exceptions.VerificationError:
             known = None
         if known is None:
-            attempts.failed(who)
             raise Refusal(401, "wrong_sign_in")
-        attempts.succeeded(who)
+        attempts.succeeded(address, computer)
         token = secrets.token_urlsafe(32)
         with database.work() as connection:
             connection.execute("SELECT app.start_session(%s, %s, %s)", [known["user_id"], hashlib.sha256(token.encode()).digest(), SESSION_MINUTES])
@@ -476,9 +486,9 @@ def changed(row: dict[str, Any] | None) -> dict[str, Any]:
 def harmless(value: object) -> object:
     """
     A spreadsheet runs a cell that starts like a formula. Where it separates cells with a semicolon, as in many countries, a
-    new cell can also start in the middle of a text.
+    new cell can also start in the middle of a text, with or without a quotation mark.
     """
-    return re.sub(r"(^|[;\t\r\n])(?=\s*[=+\-@])", r"\1'", value) if isinstance(value, str) else value
+    return re.sub(r"(^|[;\t\r\n])(?=[\s\"]*[=+\-@])", r"\1'", value) if isinstance(value, str) else value
 
 
 @contextmanager

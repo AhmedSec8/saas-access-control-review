@@ -17,7 +17,7 @@ from .evaluate import judge, plain, try_the_judge
 from .lab import LABS, OrdersDesk
 from .policy import Call, Operation, Outcome, Policy, PolicyError, Scenario, Step, from_environment
 from .record import SHARED, Answer, Case, Changes, Controls, FactResult, Run, Shot, StepResult
-from .storage import Picture, QueryFailed, Store, Unreadable, ask_as_server, difference, home, knows, of_companies, was_hit
+from .storage import Picture, QueryFailed, Store, Unreadable, ask_as_server, difference, home, knows, was_hit, without_sessions
 
 DENIED = {Outcome.REFUSED, Outcome.HIDDEN, Outcome.SIGNED_OUT}
 
@@ -106,13 +106,16 @@ class Runner:
             return None
 
     def _look_again(self, now: Picture | None = None) -> None:
-        """What has changed since the last step although nobody asked for anything. Sessions come and go by themselves."""
-        if self._watched is not None:
+        """What has changed since the last step although nobody asked for anything."""
+        if self._watched is not None and self.policy.storage is not None:
             step, then = self._watched
             self._watched = None
             now = now or self.picture()
-            if now is not None:
-                step.later = plain(difference(of_companies(then), of_companies(now), self.objects))
+            if now is None:
+                step.later = None
+            else:
+                then, now = (without_sessions(picture, self.policy.storage.not_reset) for picture in (then, now))
+                step.later = plain(difference(then, now, self.objects))
 
     def run(self) -> list[Case]:
         self.connector.sign_in_everybody()
@@ -299,8 +302,10 @@ class Runner:
         return result
 
     def _observe(self, step: StepResult, people: set[str | None], send: Callable[[], list[Any]]) -> None:
-        for person in people:  # signing in writes as well, and is not what this step is about
-            self.connector.client(person)
+        if not all(self.connector.is_signed_in(person) for person in people):
+            self._look_again()  # signing in writes as well, and is not what the last step was about, nor this one
+            for person in people:
+                self.connector.client(person)
         step.read_store = self.store is not None
         before = self.picture()
         self._look_again(before)

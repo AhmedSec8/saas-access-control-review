@@ -10,6 +10,7 @@ import string
 import threading
 import time
 import uuid
+import zlib
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -162,8 +163,13 @@ class Connector:
                 self._sessions[who] = self._sessions.get(who, 0) + 1
             return self._clients[who]
 
+    def is_signed_in(self, who: str | None) -> bool:
+        with self._lock:
+            return who in self._clients
+
     def _signed_in(self, who: str | None) -> httpx.Client:
-        client = httpx.Client(base_url=self.base_url, timeout=20, follow_redirects=False, trust_env=False)
+        plain = {"Accept-Encoding": "identity"}
+        client = httpx.Client(base_url=self.base_url, timeout=20, follow_redirects=False, trust_env=False, headers=plain)
         if who is None:
             return client
         person: Person = self.policy.people[who]
@@ -217,7 +223,8 @@ class Connector:
         allowed = httpx.URL(self.base_url)
         if (prepared.url.scheme, prepared.url.host, prepared.url.port) != (allowed.scheme, allowed.host, allowed.port):
             raise PolicyError(f"A request would have left {self.base_url}. Look at the values that are put into {request.path}")
-        return _read(client.send(prepared, stream=True))
+        deadline = time.monotonic() + ANSWER_SECONDS
+        return _read(client.send(prepared, stream=True), deadline)
 
     def call(self, who: str | None, do: str, on: str, extra: Mapping[str, Any], start: float) -> Answer:
         operation = self.policy.operations[do]
@@ -329,23 +336,57 @@ class AnswerTooSlow(httpx.HTTPError):
     pass
 
 
-def _read(response: httpx.Response) -> httpx.Response:
+class AnswerNotReadable(httpx.HTTPError):
+    pass
+
+
+class Unpacked:
+    """The review asks for answers that are not packed. Some servers pack them all the same."""
+
+    def __init__(self, packed: str) -> None:
+        packed = packed.strip().lower()
+        if packed not in ("", "identity", "gzip", "x-gzip", "deflate"):
+            raise AnswerNotReadable(f"packed as {packed}, although it was asked for as it is")
+        self._unfolding = zlib.decompressobj(zlib.MAX_WBITS | 32) if packed not in ("", "identity") else None
+        self._begun = False
+
+    def add(self, piece: bytes, room: int) -> bytes:
+        if self._unfolding is None:
+            return piece
+        self._begun = self._begun or bool(piece)
+        try:
+            text = self._unfolding.decompress(piece, room)
+        except zlib.error as problem:
+            raise AnswerNotReadable(str(problem)) from None
+        if self._unfolding.unused_data:  # what follows after its end must not go unread
+            raise AnswerNotReadable("there is something after its end")
+        return text
+
+    def close(self) -> None:
+        if self._unfolding is not None and self._begun and not self._unfolding.eof:
+            raise AnswerNotReadable("its end is missing")
+
+
+def _read(response: httpx.Response, deadline: float) -> httpx.Response:
     """
     The whole answer, unless it is larger or takes longer than any that makes sense here. A small packed one can unfold to
-    fill the memory, and one that comes drop by drop never times out by itself.
+    fill the memory, and one that comes drop by drop never times out by itself. So both are looked at after every piece
+    that arrives, and nothing is unpacked further than to the limit.
     """
-    data, deadline = bytearray(), time.monotonic() + ANSWER_SECONDS
+    data = bytearray()
     try:
-        for piece in response.iter_bytes(64 * 1024):
-            data += piece
+        unpacked = Unpacked(response.headers.get("content-encoding", ""))
+        for piece in response.iter_raw():
+            data += unpacked.add(piece, ANSWER_BYTES + 1 - len(data))
             if len(data) > ANSWER_BYTES:
                 raise AnswerTooLong(f"more than {ANSWER_BYTES // 1024 // 1024} MB")
             if time.monotonic() > deadline:
                 raise AnswerTooSlow(f"more than {ANSWER_SECONDS} seconds")
+        unpacked.close()
     finally:
         response.close()
-    unpacked = [(name, value) for name, value in response.headers.multi_items() if name not in ("content-encoding", "transfer-encoding")]
-    return httpx.Response(response.status_code, headers=unpacked, content=bytes(data), request=response.request)
+    headers = [(name, value) for name, value in response.headers.multi_items() if name not in ("content-encoding", "transfer-encoding")]
+    return httpx.Response(response.status_code, headers=headers, content=bytes(data), request=response.request)
 
 
 def _inside(answer: httpx.Response, path: str) -> Any:

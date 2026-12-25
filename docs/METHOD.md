@@ -41,7 +41,7 @@ For every step three things are compared:
 
 - **The answer.** Its status code, by the meaning the policy gives it.
 - **Its content.** Every order has a note with a random number, and every company a name and a member of its own. If one of these appears in an answer to somebody else, data leaked, whatever the status code says. Headers and escaped letters are searched as well.
-- **The stored data.** Every table, including people, sessions and the permissions of the roles, is read before and after with a login of its own that can only read. Every row that was added, changed or removed is counted by company and table, and if a record was asked for, it has to be the one that changed. The review looks once more before the next step: a refused request that is carried out a moment later is a failure too.
+- **The stored data.** Every table, including people, sessions and the permissions of the roles, is read before and after with a login of its own that can only read. Every row that was added, changed or removed is counted by company and table, and if a record was asked for, it has to be the one that changed. The review looks once more before the next step: a refused request that is carried out a moment later is a failure too. If only rows that belong to no company have changed by then, or the data cannot be read, the result is not certain.
 
 | Verdict | Meaning |
 |---|---|
@@ -103,5 +103,5 @@ The others are in [`tests/test_own_audit.py`](../tests/test_own_audit.py) and at
 - A leak is only noticed if it contains one of the known texts.
 - A refused change to the data of an app without `storage` is only noticed if the record can no longer be opened.
 - Simultaneous requests are repeated chances, not a proof. That no write can slip in follows from the lock. Without it, this test failed in 30 of 40 runs; with it, in none of 40.
-- Stolen passwords, network, server settings and denial of service are outside its scope. The orders desk stops guessing after ten wrong passwords for one address from one computer, but not somebody with many computers. An order that is created again after a lost answer exists twice.
+- Stolen passwords, network, server settings and denial of service are outside its scope. The orders desk stops guessing after ten wrong passwords for one address from one computer, and after a hundred for all addresses from one computer, but not somebody with many computers. An order that is created again after a lost answer exists twice.
 - The ASVS table covers the checked operations. It does not mean that a whole app meets the standard.

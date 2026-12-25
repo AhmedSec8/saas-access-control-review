@@ -113,7 +113,7 @@ export const TEXTS = {
 
     "code.not_signed_in": "Your session has ended. Please sign in again.",
     "code.wrong_sign_in": "The e-mail address or the password is not correct.",
-    "code.too_many_attempts": "Too many failed attempts for this address. Please wait ten minutes and try again.",
+    "code.too_many_attempts": "Too many failed sign-ins. Please wait ten minutes and try again.",
     "code.too_large": "This is more text than the server accepts.",
     "code.not_allowed": "You do not have the permission to {permission} in {company}.",
     withdrawn: "Your permission to {permission} in {company} has been withdrawn.",
@@ -268,7 +268,7 @@ export const TEXTS = {
 
     "code.not_signed_in": "انتهت جلستك. سجّل الدخول من جديد.",
     "code.wrong_sign_in": "البريد الإلكتروني أو كلمة المرور غير صحيحة.",
-    "code.too_many_attempts": "فشلت محاولات كثيرة بهذا البريد. انتظر عشر دقائق ثم حاول مرة أخرى.",
+    "code.too_many_attempts": "محاولات الدخول الفاشلة كثيرة. انتظر عشر دقائق ثم حاول مرة أخرى.",
     "code.too_large": "النص أطول مما يقبله الخادم.",
     "code.not_allowed": "ليست لديك صلاحية «{permission}» في {company}.",
     withdrawn: "سُحبت منك صلاحية «{permission}» في {company}.",

@@ -97,3 +97,13 @@ def store(lab: OrdersDesk) -> Iterator[psycopg.Connection[Any]]:
     """The database as the auditor sees it: everything, but read only."""
     with psycopg.connect(lab.access.auditor, autocommit=True) as connection:
         yield connection
+
+
+class Wire(httpx.MockTransport):
+    """An app that is only a function. Its answers arrive as they do over a network: in pieces that nobody has read yet."""
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        answer = super().handle_request(request)
+        if answer.is_stream_consumed:
+            return httpx.Response(answer.status_code, headers=answer.headers, content=iter([answer.content]))
+        return answer
