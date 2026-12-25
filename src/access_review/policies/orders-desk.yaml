@@ -63,12 +63,13 @@ operations:
       path: "/api/companies/{company}/orders/{id}"
       body: {customer: "{text}", version: "{version}"}
     changes: {orders: 1, events: 1}
-  edit_protected_fields:
-    title: {ar: تعديل حقول محمية, en: Edit protected fields}
+  edit_protected_field:
+    title: {ar: تعديل حقل محمي, en: Edit a protected field}
     request:
       method: PATCH
       path: "/api/companies/{company}/orders/{id}"
-      body: {version: "{version}", company_id: "{other}", status: closed, refunded_cents: 0}
+      # The name of the customer alone would be accepted. Only the field next to it is not.
+      body: {version: "{version}", customer: "{text}", "{field}": "{value}"}
   send_order:
     title: {ar: إرسال طلب, en: Send an order}
     request:
@@ -246,6 +247,7 @@ scenarios:
       - {as: omar, do: edit_order, on: cedar.sent, expect: allowed, note: {ar: عمر يعدّل طلبًا, en: Omar edits an order}}
       - {lab: expire_session omar, note: {ar: انتهت مدة الجلسة, en: The session expires}}
       - {as: omar, do: edit_order, on: cedar.sent, with: {version: 2}, expect: signed_out, note: {ar: عمر يحفظ مرة أخرى, en: Omar saves again}}
+      - {as: sara, do: list_orders, on: cedar, expect: allowed, note: {ar: سارة تعرض الطلبات, en: Sara lists the orders}}
       - {as: sara, do: sign_out, on: cedar, expect: allowed, note: {ar: سارة تسجّل الخروج, en: Sara signs out}}
       - {as: sara, do: list_orders, on: cedar, expect: signed_out, note: {ar: محاولة بعد الخروج, en: A try after signing out}}
 
@@ -270,7 +272,10 @@ scenarios:
       ar: هل يستطيع مدير أن ينقل طلبًا إلى شركة أخرى أو يغلقه أو يصفّر المبلغ المسترد منه، بإضافة حقل زائد إلى البيانات المُرسلة؟
       en: Can a manager move an order to another company, close it or clear its refunds with an extra field?
     steps:
-      - {as: omar, do: edit_protected_fields, on: cedar.draft, with: {other: "@palm"}, expect: rejected, note: {ar: إرسال الحقول المحمية مع التعديل, en: Sending the protected fields along with an edit}}
+      - {as: omar, do: edit_protected_field, on: cedar.draft, with: {field: company_id, value: "@palm"}, expect: rejected, note: {ar: تعديل ومعه شركة أخرى, en: "An edit, and with it another company"}}
+      - {as: omar, do: edit_protected_field, on: cedar.draft, with: {field: status, value: closed}, expect: rejected, note: {ar: تعديل ومعه الحالة «مغلق», en: "An edit, and with it the state closed"}}
+      - {as: omar, do: edit_protected_field, on: cedar.draft, with: {field: refunded_cents, value: 0}, expect: rejected, note: {ar: تعديل ومعه مبلغ مسترد يساوي صفرًا, en: "An edit, and with it a refunded amount of zero"}}
+      - {as: omar, do: edit_order, on: cedar.draft, expect: allowed, note: {ar: التعديل نفسه دون حقل زائد, en: The same edit without an extra field}}
 
   giving-permissions:
     title:
@@ -380,6 +385,9 @@ storage:
     orders: SELECT id, company_id, to_jsonb(o) - 'updated_at' FROM app.orders o
     refunds: SELECT id, company_id, to_jsonb(r) FROM app.refunds r
     events: SELECT id, company_id, to_jsonb(e) FROM app.events e
+    roles: SELECT name, NULL, name FROM app.roles
+    permissions: SELECT name, NULL, to_jsonb(p) FROM app.permissions p
+    role_permissions: SELECT role || '/' || permission, NULL, role FROM app.role_permissions
 
 # --- What the database permits by itself -------------------------------------------------------------------------------
 # With the server's own login and without the server. If the server forgot a check, this is what would be left. Every row

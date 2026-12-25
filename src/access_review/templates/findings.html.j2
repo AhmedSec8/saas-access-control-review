@@ -8,7 +8,8 @@
 {% endfor %}
 {% endmacro %}
 {% block content %}
-<p class="dim">{{ found.target|code }}{{ t('comma') }}{{ t.whole(t.date(found.finished)) }}</p>
+<p class="dim">{{ found.target|code }}</p>
+<p class="dim">{{ t.date(found.finished) }}</p>
 <h1>{{ t.words(found.title) }}</h1>
 <p class="lead">{{ t.words(found.summary) }}</p>
 <p class="dim">{{ t('findings.counts', confirmed=found.confirmed|length, dismissed=found.dismissed|length) }}</p>

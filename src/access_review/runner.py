@@ -12,12 +12,12 @@ from typing import Any
 import psycopg
 
 from . import VERSION
-from .connector import Connector, Objects, shown_object
+from .connector import MADE_UP, Connector, Objects, fill, shown_object
 from .evaluate import judge, plain, try_the_judge
 from .lab import LABS, OrdersDesk
 from .policy import Call, Operation, Outcome, Policy, PolicyError, Scenario, Step, from_environment
-from .record import SHARED, Case, Changes, Controls, FactResult, Run, Shot, StepResult
-from .storage import Picture, Store, ask_as_server, difference
+from .record import SHARED, Answer, Case, Changes, Controls, FactResult, Run, Shot, StepResult
+from .storage import Picture, Store, ask_as_server, difference, knows, shows
 
 DENIED = {Outcome.REFUSED, Outcome.HIDDEN, Outcome.SIGNED_OUT}
 
@@ -38,7 +38,8 @@ def review(policy: Policy, sha256: str, *, database_url: str | None = None, brow
             runner.reset()
             screen, shots = withdraw_in_two_windows(lab, runner)
             cases.append(screen)
-        silent = runner.store.silent_tables if runner.store else []
+        silent = runner.store.silent(runner.objects.companies) if runner.store else []
+        controls = runner.controls(cases)
         run = Run(
             id=begun.strftime("run-%Y%m%d-%H%M%S"),
             started_at=begun.isoformat(timespec="seconds"),
@@ -49,9 +50,10 @@ def review(policy: Policy, sha256: str, *, database_url: str | None = None, brow
             target=policy.base_url or "local",
             policy=policy.without_secrets(),
             policy_sha256=sha256,
-            cases=judge(cases, policy, silent),
+            cases=judge(cases, policy, silent, controls),
             controls=Controls(),
-            silent_tables=silent,
+            silent=silent,
+            controls_sent=controls,
             shots=shots,
         )
         run.controls = try_the_judge(run)
@@ -97,10 +99,62 @@ class Runner:
             return None
 
     def run(self) -> list[Case]:
+        self.connector.sign_in_everybody()
         cases = self._matrix()
         cases += [self._scenario(name, scenario) for name, scenario in self.policy.scenarios.items()]
         cases += [self._database_case(name) for name in self.policy.database]
         return cases
+
+    # --- What a refusal needs to mean something ------------------------------------------------------------------------
+
+    def _permitted(self, by: str | None = None, target: str | None = None) -> list[tuple[str, str, str, dict[str, Any]]]:
+        """Requests that only read and that the policy permits to this person or for this record."""
+        found = []
+        if self.policy.matrix:
+            for row in self.policy.matrix.rows.values():
+                for company, cast in self.policy.matrix.companies.items():
+                    found += [(cast[actor], row.do, _object(company, row.on), row.values) for actor, o in row.expect.items() if o is Outcome.ALLOWED]
+        for scenario in self.policy.scenarios.values():
+            found += [(c.who, c.do, c.on, c.values) for step in scenario.steps if step.expect is Outcome.ALLOWED for c in step.calls]
+        reading = {name for name, operation in self.policy.operations.items() if operation.request.method == "GET"}
+        return [
+            (who, do, on, extra)
+            for who, do, on, extra in found
+            if who and do in reading and by in (None, who) and target in (None, self._target(do, on, extra))
+        ]
+
+    def _target(self, do: str, on: str, extra: dict[str, Any]) -> str:
+        values = {**dict.fromkeys(MADE_UP, ""), **self.objects.values(on, extra)}
+        return self.objects.target(self.policy.operations[do].request, values)
+
+    def _ask_a_witness(self, step: StepResult) -> None:
+        """If the store cannot tell whether a hidden record is there, somebody who may open it does so at once."""
+        for answer in step.answers:
+            if answer.outcome in (Outcome.REFUSED, Outcome.HIDDEN) and not answer.present:
+                for who, do, on, extra in self._permitted(target=answer.target)[:3]:
+                    step.witness = self.connector.call(who, do, on, extra, self.start)
+                    if step.witness.outcome is Outcome.ALLOWED:
+                        return
+
+    def controls(self, cases: list[Case]) -> list[Answer]:
+        """
+        After everything else. Is a page that somebody used as proof open to everybody? And is each person still signed in,
+        after the last time they were refused?
+        """
+        answers = [answer for case in cases for step in case.steps for answer in step.answers]
+        known = {answer.do for answer in answers if answer.who is None}
+        self.reset()
+        sent = []
+        for who in self.policy.people:
+            mine = [answer for answer in answers if answer.who == who]
+            for _, do, on, extra in self._permitted(by=who) if mine else []:
+                if do not in known:
+                    known.add(do)
+                    sent.append(self.connector.call(None, do, on, extra, self.start))
+                sent.append(self.connector.call(who, do, on, extra, self.start))
+                if sent[-1].outcome is Outcome.ALLOWED:
+                    break
+        return sent
 
     # --- Before anything is sent --------------------------------------------------------------------------------------
 
@@ -112,12 +166,22 @@ class Runner:
                 self.objects.check(self.policy.operations[do], on, extra)
             except PolicyError as problem:
                 wrong.append(f"- {where}: {problem}")
+        companies = set(self.objects.companies.values())
         for name, person in self.policy.people.items():
             try:
                 for value in (*person.values.values(), *person.headers.values()):
                     from_environment(value)
+                if self.policy.sign_in and person.values:
+                    fill([self.policy.sign_in.path, self.policy.sign_in.body], person.values)
             except PolicyError as problem:
                 wrong.append(f"- people.{name}: {problem}")
+            wrong += [
+                f'- people.{name}: there is no company "{company}" among the objects' for company in person.companies if company not in companies
+            ]
+        tables = self.policy.storage.tables if self.policy.storage else {}
+        for name, operation in self.policy.operations.items():
+            unknown = [table for table in (*operation.changes, *operation.shared_changes) if table not in tables]
+            wrong += [f'- operations.{name}: "storage" has no table "{table}"' for table in unknown]
         if wrong:
             raise PolicyError("\n".join(dict.fromkeys(wrong)))
 
@@ -156,6 +220,8 @@ class Runner:
             step.expected_changes = _changes(company, operation, None)
             step.must_show = [shown_object(shown, on) for shown in operation.shows]
         self._observe(step, {person}, lambda: [self.connector.call(person, row.do, on, row.values, self.start)])
+        if person and operation.ends_session:
+            self.connector.forget(person)
         return Case(id=f"{name}/{company}/{actor}", kind="matrix", company=company, actor=actor, row=name, steps=[step])
 
     # --- Several steps on the same data --------------------------------------------------------------------------------
@@ -179,8 +245,12 @@ class Runner:
         if self.store:
             for number, fact in enumerate(scenario.facts, start=1):
                 result_of_fact = FactResult(number=number, equals=fact.equals, at_least=fact.at_least)
-                with suppress(psycopg.Error, LookupError):
+                try:
                     result_of_fact.value = self.store.number(fact.sql, self.objects.names())
+                except psycopg.Error as problem:
+                    result_of_fact.error = problem.diag.message_primary or type(problem).__name__
+                except (LookupError, ValueError) as problem:
+                    result_of_fact.error = str(problem)
                 case.facts.append(result_of_fact)
         for person in ended:  # who has signed out here signs in again for the next one
             self.connector.forget(person)
@@ -213,6 +283,10 @@ class Runner:
         after = self.picture()
         if before is not None and after is not None:
             step.changes = plain(difference(before, after, self.objects))
+        for answer in step.answers:
+            identifier = self.objects.identifier(answer.target)
+            answer.present = before is not None and shows(before, identifier)
+        self._ask_a_witness(step)
 
     # --- The database without the server -------------------------------------------------------------------------------
 
@@ -223,11 +297,14 @@ class Runner:
         names = self.objects.names()
         for call in check.prepare:
             self.connector.call(call.who, call.do, call.on, call.values, self.start)
+            if self.policy.operations[call.do].ends_session:
+                self.connector.forget(call.who)
         case = Case(id=name, kind="database", actor=check.who, steps=[step])
         if check.given and self.store:
             with suppress(psycopg.Error, LookupError):
                 case.given = self.store.number(check.given, names)
         session = self.lab.session_of(self.connector.client(check.who).cookies) if check.who else None
+        case.signed_in = session is None or knows(self.lab.access.app, session)
         own = {company for company, label in self.objects.companies.items() if check.who and label in self.policy.people[check.who].companies}
         before = self.picture()
         try:

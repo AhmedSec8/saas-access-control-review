@@ -12,8 +12,8 @@ import time
 import uuid
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 
@@ -34,8 +34,9 @@ class Objects:
         self.marks: dict[str, str] = {}
         for name, values in self._objects.items():
             mark = str(values.get("mark", ""))
-            if mark in self.marks:
-                raise PolicyError(f'objects.{name}: "{self.marks[mark]}" has the same mark, so a leak could not be told apart')
+            for other, owner in self.marks.items():
+                if mark and (mark in other or other in mark):
+                    raise PolicyError(f'objects.{name}: its mark and the one of "{owner}" contain each other, so a leak could not be told apart')
             if mark:
                 self.marks[mark] = name
         self.companies = {str(values["company"]): name.partition(".")[0] for name, values in self._objects.items() if "company" in values}
@@ -52,17 +53,29 @@ class Objects:
             found[name.replace(".", "_")] = str(values.get("id") or values["company"])
         return found
 
-    def target(self, name: str, extra: Mapping[str, Any]) -> str:
-        """The record a request asks for: {id: "@palm.sent"} asks for that one, whatever company the address names."""
-        other = extra.get("id")
-        return other[1:] if isinstance(other, str) and other.startswith("@") and other[1:] in self._objects else name
+    def target(self, request: Request, values: Mapping[str, Any]) -> str:
+        """What a request asks for is the last thing its path names. By the name in the policy, or by its identifier."""
+        places = PLACE.findall(request.path)
+        if not places:
+            return request.path
+        asked = str(values[places[-1]])
+        return next((name for name, own in self._objects.items() if str(own.get("id", own.get("company"))) == asked), asked)
+
+    def identifier(self, target: str) -> str:
+        """The other way round."""
+        own = self._objects.get(target, {})
+        return str(own.get("id", own.get("company", target)))
 
     def check(self, operation: Operation, name: str, extra: Mapping[str, Any]) -> None:
         """Whether this request can be made at all. Raises what is missing."""
         known = {**self.values(name, extra), **dict.fromkeys(MADE_UP, "")}
-        for place in _places([operation.request.path, operation.request.body]):
+        places = set(_places([operation.request.path, operation.request.body]))
+        for place in sorted(places):
             if place not in known:
                 raise PolicyError(f'nothing says what "{{{place}}}" is')
+        for given in extra:
+            if given not in places:
+                raise PolicyError(f'"with" gives "{given}", and the request does not use it')
         for shown in operation.shows:
             if shown_object(shown, name) not in self.marks.values():
                 raise PolicyError(f'"shows" needs an object "{shown_object(shown, name)}" with a "mark"')
@@ -84,7 +97,7 @@ def shown_object(shown: str, on: str) -> str:
 
 def _places(template: Any) -> Iterator[str]:
     if isinstance(template, dict):
-        template = list(template.values())
+        template = [*template, *template.values()]
     if isinstance(template, list):
         for value in template:
             yield from _places(value)
@@ -95,7 +108,7 @@ def _places(template: Any) -> Iterator[str]:
 def fill(template: Any, values: Mapping[str, Any]) -> Any:
     """Puts values into a request. "{version}" alone keeps its type, so a number stays a number."""
     if isinstance(template, dict):
-        return {key: fill(value, values) for key, value in template.items()}
+        return {fill(key, values): fill(value, values) for key, value in template.items()}
     if isinstance(template, list):
         return [fill(value, values) for value in template]
     if not isinstance(template, str):
@@ -163,6 +176,11 @@ class Connector:
         for client in self._clients.values():
             client.close()
 
+    def sign_in_everybody(self) -> None:
+        """At the start, so that a wrong password shows before anything else is sent."""
+        for who in self.policy.people:
+            self.client(who)
+
     def reset(self) -> None:
         if self.policy.reset is not None:
             answer = self._request(self.client(None), self.policy.reset, {})
@@ -188,7 +206,7 @@ class Connector:
             who=who,
             do=do,
             on=on,
-            target=self.objects.target(on, extra),
+            target=self.objects.target(request, values),
             method=request.method,
             path=fill(request.path, values),
             body=fill(request.body, values),
@@ -212,26 +230,31 @@ class Connector:
         places = PLACE.findall(request.path)
         if answer.outcome is Outcome.HIDDEN and places:
             answer.compared = True
-            answer.like_unknown = self._same_for_unknown(client, request, values, places[-1])
+            same = [self._same_for_unknown(client, request, values, place) for place in dict.fromkeys(places)]
+            answer.like_unknown = False if False in same else None if None in same else True
         return answer
 
     def _same_for_unknown(self, client: httpx.Client, request: Request, values: Mapping[str, Any], place: str) -> bool | None:
         """
         Whether a hidden record is answered like one that does not exist.
 
-        Asks for something unknown, for the hidden record again, and for something else unknown. Whatever differs between the
-        two unknown ones, such as a time or a request number, says nothing. Whatever they have in common must be the same for
-        the hidden one. None if that could not be found out.
+        Asks in turn for something unknown and for the hidden record. Answers differ for many reasons, such as a time, a
+        request number or another server behind the same address. So only a difference counts that is always there: all
+        answers for unknown ones agree, all for the hidden one agree, and the two are not the same. As long as there is one,
+        it asks again, up to ROUNDS times. None if that could not be found out.
         """
         hidden = str(values[place])
-        asked = [like(hidden), hidden, like(hidden)]
+        unknown: list[dict[str, str]] = []
+        known: list[dict[str, str]] = []
         try:
-            first, middle, last = (_shape(self._request(client, request, {**values, place: identifier}), identifier) for identifier in asked)
+            for turn in range(ROUNDS):
+                for identifier, answers in ((like(hidden), unknown), (hidden, known)):
+                    answers.append(_pieces(self._request(client, request, {**values, place: identifier}), identifier))
+                if turn > 0 and not _always_different(unknown, known):
+                    return None if _never_the_same_length(unknown) else True
         except httpx.HTTPError:
             return None
-        if len(first) != len(last):
-            return None
-        return len(middle) == len(first) and all(one == two for one, two, three in zip(first, middle, last, strict=True) if one == three)
+        return False
 
     def call_together(self, calls: list[Call], start: float) -> list[Answer]:
         """All requests are ready before the first one is let go. Answers are in the order in which they came."""
@@ -270,35 +293,47 @@ def like(identifier: str) -> str:
         return same + "".join(secrets.choice(letters) for _ in range(12 - len(identifier)))
 
 
-CLOCKS = {"date", "expires", "age", "content-length"}
+ROUNDS = 8
 
 
-def _shape(response: httpx.Response, identifier: str) -> list[str]:
-    """Status, headers and text in small pieces, without the identifier that was asked for: an answer may repeat it."""
-    headers = sorted(f"{name}: {value}" for name, value in response.headers.items() if name not in CLOCKS)
-    text = "\n".join([*headers, response.text])
-    text = re.sub(rf"(?<!\w){re.escape(identifier)}(?!\w)", "?", text)
-    return [str(response.status_code), *re.findall(r"\w+|\W", text)]
+def _pieces(response: httpx.Response, identifier: str) -> dict[str, str]:
+    """Status, every header and every word of the text by its place, without the identifier: an answer may repeat it."""
+
+    def without(text: str) -> str:
+        return re.sub(rf"(?<!\w){re.escape(identifier)}(?!\w)", "?", text)
+
+    headers = {f"header {name}": without(value) for name, value in response.headers.items() if name != "content-length"}
+    words = re.findall(r"[\w.:+/=@-]+|[^\s\w]", without(response.text))
+    return {"status": str(response.status_code), **headers, "words": str(len(words)), **{str(place): word for place, word in enumerate(words)}}
+
+
+def _always_different(some: list[dict[str, str]], others: list[dict[str, str]]) -> bool:
+    for name in {name for pieces in (*some, *others) for name in pieces}:
+        one, other = {pieces.get(name) for pieces in some}, {pieces.get(name) for pieces in others}
+        if len(one) == len(other) == 1 and one != other:
+            return True
+    return False
+
+
+def _never_the_same_length(answers: list[dict[str, str]]) -> bool:
+    """Then no word has a place, and nothing can be said about the text."""
+    return len({pieces["words"] for pieces in answers}) == len(answers) > 1
 
 
 def contains(response: httpx.Response, mark: str) -> bool:
-    """Also if the text is written in another way: JSON may escape every letter that is not English, and HTML some signs."""
-    texts = [response.text, html.unescape(response.text), response.text.replace('""', '"')]
-    if "json" in response.headers.get("content-type", ""):
-        with suppress(json.JSONDecodeError, UnicodeDecodeError):  # then it is not JSON, and its text has been looked at
-            texts += _strings(response.json())
+    """
+    Also if the text is written in another way: JSON may escape every letter that is not English, whatever the answer calls
+    itself, HTML escapes some signs, a table doubles its quotes, and a header may carry the name of a file.
+    """
+    raw = "\n".join([response.text, *response.headers.values()])
+    texts = [raw, html.unescape(raw), raw.replace('""', '"'), unquote(raw), _without_escapes(raw)]
     return any(mark in text for text in texts)
 
 
-def _strings(data: Any) -> Iterator[str]:
-    if isinstance(data, dict):
-        yield from data
-        data = list(data.values())
-    if isinstance(data, list):
-        for value in data:
-            yield from _strings(value)
-    elif isinstance(data, str):
-        yield data
+def _without_escapes(text: str) -> str:
+    plain = re.sub(r"\\u([0-9a-fA-F]{4})", lambda match: chr(int(match.group(1), 16)), text)
+    plain = re.sub(r'\\(["/\\])', r"\1", plain)
+    return plain.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def code_of(response: httpx.Response) -> str | None:

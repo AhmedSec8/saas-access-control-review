@@ -26,16 +26,23 @@ NAMES = (
     r"|(?<![A-Za-z])(?:\w*[_-])?(?:pin|pwd|otp|jwt)(?:[_-]\w*)?)"
 )
 QUOTE = r"""\\?["']"""  # also as it looks in JSON inside of JSON
-IS = rf"(?:{QUOTE})?\s*(?::|=>?)\s*"
-VALUE = r"""(?:\\"[^"\\\n]*\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^,;&}"'\n]+)"""
+QUOTED = r"""\\"[^"\\\n]*\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'"""
 SECRETS = [
     # A header, wherever it stands in the line: raw, in the output of curl -v, or as an option of a command.
     (re.compile(rf"""(?im)({HEADERS}["']?\s*:\s*)[^"'\n]+"""), rf"\1{MASK}"),
-    (re.compile(rf"(?i)({NAMES}{IS})\{{[^}}]*\}}"), rf"\1{MASK}"),
-    (re.compile(rf"(?i)({NAMES}{IS}){VALUE}"), rf"\1{MASK}"),
+    (re.compile(r"""(--(?:cookie|header|data-raw|auth-cred)[=\s]+)("[^"]*"|'[^']*')"""), rf"\1{MASK}"),
+    (re.compile(rf"(?i)({NAMES}(?:{QUOTE})?\s*[:=]\s*)\{{[^}}]*\}}"), rf"\1{MASK}"),
+    # After a colon a value goes on to the end, as in "Password: two words". After an equals sign it is one word.
+    (re.compile(rf"""(?i)({NAMES}(?:{QUOTE})?\s*:\s*)(?:{QUOTED}|[^,;&}}"'\n]+)"""), rf"\1{MASK}"),
+    (re.compile(rf"""(?i)({NAMES}(?:{QUOTE})?\s*=>?\s*)(?:{QUOTED}|[^\s,;&?}}"'<]+)"""), rf"\1{MASK}"),
     (re.compile(rf"(?i)(<({NAMES})>)[^<]*(</)"), rf"\1{MASK}\3"),
+    # A form: as HTML, and as it is sent in parts.
+    (re.compile(rf"""(?i)(<input\b(?=[^>]*(?:type|name)=["']?(?:{NAMES}))[^>]*\bvalue=)(?:"[^"]*"|'[^']*'|[^\s>]+)"""), rf"\1{MASK}"),
+    (re.compile(rf"""(?i)(name=["']{NAMES}["'][^\n]*\n(?:[\w-]+:[^\n]*\n)*\s*\n)[^\n]*"""), rf"\1{MASK}"),
+    (re.compile(r"(?i)([?&](?:code|key|sig|signature|auth)=)[^\s&\"'#]+"), rf"\1{MASK}"),
     (re.compile(r"(?i)(\bbearer\s+)[\w.~+/=-]+"), rf"\1{MASK}"),
     (re.compile(r"\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*"), MASK),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_\w{20,}|\bsk[-_]\w[\w-]{18,}"), MASK),
     (re.compile(r"""((?:^|\s)(?:-u|--user)[\s=]+["']?)[^\s"']+"""), rf"\1{MASK}"),
     (re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^\s/@]+@"), rf"\1{MASK}@"),
     (re.compile(r"\b[\w.%+-]+(?:@|%40)(?!example\.(?:com|net|org)\b)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"), MASK),
@@ -124,6 +131,9 @@ class Findings(Part):
             raise ValueError("two findings have the same id")
         if self.finished < self.begun:
             raise ValueError("the work finished before it began")
+        for finding in self.confirmed:
+            if finding.retest.on is not None and finding.retest.on < self.begun:
+                raise ValueError(f"{finding.id} was tested again before the work began")
         return self
 
 

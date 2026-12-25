@@ -74,6 +74,7 @@ def test_the_report(file: Path) -> None:
         ("finished: 2026-01-02", "finished: 2025-01-02", "finished before it began"),
         ("impact: {ar: أثر, en: Impact}", "impact: {}", "impact"),
         ("retest: {state: fixed, on: 2026-01-02}", "retest: {state: fixed}", 'say "on" which day'),
+        ("retest: {state: fixed, on: 2026-01-02}", "retest: {state: fixed, on: 2025-01-02}", "tested again before the work began"),
         ('asvs: ["8.2.2"]', 'asvs: ["99.9.9"]', "asvs"),
         ("tools: [Burp Suite]", "tools: [TODO]", "TODO in line 9"),
     ],
@@ -104,7 +105,7 @@ def test_a_report_in_one_language(file: Path, capsys: pytest.CaptureFixture[str]
     assert main(["findings", str(file)]) == 0
     assert '<main lang="ar"' not in file.with_suffix(".html").read_text("utf-8")
     assert main(["findings", str(file), "--language", "ar"]) == 2
-    assert "confirmed.1.impact: no text in Arabic" in capsys.readouterr().err
+    assert "No report in Arabic: it has no text for confirmed.1.impact" in capsys.readouterr().err
 
 
 def test_a_new_file_is_not_a_report_yet(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -141,6 +142,11 @@ def test_a_new_file_is_not_a_report_yet(tmp_path: Path, capsys: pytest.CaptureFi
         ("'password' => 'abc123'", "abc123"),
         ("PHPSESSID=abc123", "abc123"),
         ("somebody@example.company.org", "somebody"),
+        ('Content-Disposition: form-data; name="password"\n\nabc123\n--x--', "abc123"),
+        ('<input type="password" name="p" value="abc123">', "abc123"),
+        ('sqlmap --cookie="sid=abc123"', "abc123"),
+        ("GET /reset?code=abc123 HTTP/1.1", "abc123"),
+        ("AKIAABCDEFGHIJKLMNOP", "ABCDEFGHIJKLMNOP"),
     ],
 )
 def test_secrets_are_hidden(text: str, hidden: str) -> None:
@@ -150,3 +156,4 @@ def test_secrets_are_hidden(text: str, hidden: str) -> None:
 def test_what_is_not_a_secret_stays() -> None:
     text = 'GET /orders/2 HTTP/1.1\nHost: 127.0.0.1\n\n{"code": "not_found", "size": 5, "shipping": "Pine Street"}'
     assert findings.hide_secrets(text) == text
+    assert findings.hide_secrets("GET /login;jsessionid=abc123?user=5 HTTP/1.1") == "GET /login;jsessionid=[…]?user=5 HTTP/1.1"

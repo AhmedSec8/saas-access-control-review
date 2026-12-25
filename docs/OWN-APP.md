@@ -53,17 +53,25 @@ people:
 
 `${NAME}` is read from the environment. What people sign in with is never written to the results.
 
-Everybody needs at least one thing they are permitted to do somewhere in the policy. Otherwise their refusals prove nothing, because they may not have been signed in at all, and are reported as inconclusive.
+Everybody needs at least one thing somewhere in the policy that they are permitted to read and that needs a session. Otherwise their refusals prove nothing, because they may not have been signed in at all, and are reported as inconclusive.
 
 **`objects`** are the records the requests are about, named `company.something`. `company` is the company's identifier in your app, `id` the record's. `mark` is a text that only this record contains; it is searched for in every answer. Other values can be used in requests by their name.
 
-A step or row says `on: red.note` for a record and leaves `on` out, or names the company alone, for requests such as listing and creating. To ask for a record of another company under your own address, replace its identifier: `on: red.note, with: {id: "@blue.note"}`.
+A step or row says `on: red.note` for a record and leaves `on` out, or names the company alone, for requests such as listing and creating. To ask for a record of another company under your own address, replace its identifier. Somebody has to be permitted to open that record somewhere in the policy, to show that it is there:
+
+```yaml
+steps:
+  - {as: ana, do: read, on: red.note, with: {id: "@blue.note"}, expect: hidden, note: {en: A note of the other team}}
+  - {as: eva, do: read, on: blue.note, expect: allowed, note: {en: It is there}}
+```
 
 **`operations`** are the requests. `{id}` and the like are filled in from the object, `{text}` is a new text each time and `{key}` a new identifier. `shows` lists the objects whose mark a successful answer must contain, so that an empty list does not count as success. `ends_session: true` belongs to signing out: the old session is then used once more on purpose.
 
-Whenever the app answers "not found", the review sends the same request three more times, twice with an identifier that does not exist, to see whether the answers differ. For a request that changes something this means three more attempts.
+Whenever the app answers "not found", the review sends the same request a few more times, in turn with an identifier that does not exist, to see whether the answers differ. For a request that changes something this means more attempts.
 
-**`matrix`** is the table: every row for every actor. `null` is somebody without a session. Those who have to be refused go first. A record that nobody permitted reaches afterwards may not have been there, and the refusals are then inconclusive.
+A request that has to be `rejected` should be acceptable but for one thing. Otherwise it may be rejected for another reason than you think.
+
+**`matrix`** is the table: every row for every actor. `null` is somebody without a session. Those who have to be refused go first.
 
 **`scenarios`** are steps on the same data. Each step has `as`, `do`, `on` and `expect`, or `together` with several calls that are sent at the same time and `counts` of what is expected:
 
@@ -87,6 +95,8 @@ storage:
   tables:
     notes: SELECT id, team_id, to_jsonb(n) FROM notes n
 ```
+
+Leave out columns that a reset or every request sets anew, or the data is never back at its start: `to_jsonb(n) - 'created_at' - 'last_seen'`. Leave out tables that log refused attempts.
 
 Then add to each operation how many rows a success changes: `changes: {notes: 1}`, or `shared_changes` for rows without a company. A scenario can read a number from the database at its end, under `facts`.
 

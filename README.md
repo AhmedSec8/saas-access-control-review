@@ -18,7 +18,9 @@ PostgreSQL comes with the package, runs in a temporary folder and is deleted aft
 uvx --from https://github.com/AhmedSec8/saas-access-control-review/archive/refs/heads/main.zip access-review
 ```
 
-Or with Python 3.10 or newer, in a folder of its own:
+For the other commands below, put them at the end of the same line: `uvx --from https://… access-review demo --open`.
+
+Or install it with Python 3.10 or newer, in a folder of its own:
 
 ```sh
 python3 -m venv review
@@ -29,7 +31,7 @@ access-review
 
 On Windows, type `python` instead of `python3`, and `review\Scripts\activate` in the second line.
 
-After about 15 seconds it prints where the report is. It opens in the language of your browser, with a switch at the top.
+After about 15 seconds it prints where the report is. It opens in Arabic or English, as your browser prefers, with a switch at the top.
 
 To use the app yourself, in Arabic or English:
 
@@ -50,9 +52,9 @@ A report from a real run is in [`docs/sample-report.html`](docs/sample-report.ht
 | Business logic | two refunds at the same moment, the same refund sent five times, two edits of the same version. Kept apart from access control: the people here have the permission |
 | The database alone | 19 queries with the server's own login and without the server, at least one for every row level policy |
 
-A check does not trust the app's answer. It passes only if the answer is right, no text of another company is in it, and the database changed exactly where it should. A refused request that still wrote something is a failure.
+A check does not trust the app's answer. It passes only if the answer is right, no text of another company is in it, and the database changed exactly where it should. A refused request that still changed the database is a failure.
 
-Being refused proves nothing by itself: the person may not have been signed in, or the record may not have been there. So a refusal only counts if the same person got something else done and somebody permitted reached the record afterwards. Whatever could not be observed is reported as inconclusive, never as passed.
+Being refused proves nothing by itself: the person may not have been signed in, or the record may not have been there. So a refusal only counts if there is evidence of both: the same person gets something done afterwards that needs a session, and the record is in the database or somebody permitted opens it. Where such evidence is missing, the result is inconclusive and not passed.
 
 The report also has a section for **what looked like a finding and was dismissed**, with the evidence for each, and maps the results to [OWASP ASVS 5.0.0](https://github.com/OWASP/ASVS).
 

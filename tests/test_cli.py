@@ -51,7 +51,9 @@ def test_a_failed_review_is_visible_to_a_pipeline(run: Run, capsys: pytest.Captu
     case = next(case for case in changed.cases if case.id == "list_orders/cedar/outsider")
     case.steps[0].answers[0].outcome = Outcome.ALLOWED
     assert _tell(open_run(changed.text())) == 1
-    assert "FAILED: list_orders/cedar/outsider" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "FAILED: list_orders/cedar/outsider" in said
+    assert "Expected: not found. What happened: carried out." in said
     case.steps[0].answers = []
     assert _tell(open_run(changed.text())) == 3
 
@@ -81,10 +83,13 @@ def test_a_folder_that_cannot_be_written_is_noticed_first(tmp_path: Path, capsys
     assert "Reviewing" not in said.out
 
 
-def test_an_older_report_does_not_stay_when_the_review_cannot_run(tmp_path: Path) -> None:
-    (tmp_path / "report.html").write_text("passed", "utf-8")
-    assert main(["run", "--output", str(tmp_path), "--database-url", "banana"]) == 2
-    assert not (tmp_path / "report.html").exists()
+@pytest.mark.parametrize("wrong", [["--database-url", "banana"], ["--policy", "nothing.yaml"]])
+def test_an_older_report_does_not_stay_when_the_review_cannot_run(tmp_path: Path, wrong: list[str]) -> None:
+    folder = tmp_path / "out"
+    folder.mkdir()
+    (folder / "report.html").write_text("passed", "utf-8")
+    assert main(["run", "--output", str(folder), *wrong]) == 2
+    assert not folder.exists()  # with nothing in it, it is no use either
 
 
 @pytest.mark.parametrize("address", ["banana", "postgresql://admin:very-secret@127.0.0.1:x/one", "postgresql://admin:very-secret@127.0.0.1:9/one"])
@@ -103,12 +108,12 @@ def test_a_port_in_use_is_explained(lab: object, capsys: pytest.CaptureFixture[s
 @pytest.fixture
 def short_folder() -> Iterator[Path]:
     """PostgreSQL's socket lies in it, and the name of a socket has to be short."""
-    with tempfile.TemporaryDirectory(prefix="od-") as folder:
+    with tempfile.TemporaryDirectory(prefix="od-", dir="/tmp" if os.name == "posix" else None) as folder:  # noqa: S108
         yield Path(folder)
 
 
 def test_the_demo_answers_and_cleans_up(short_folder: Path) -> None:
-    place = {**os.environ, "TMPDIR": str(short_folder)}
+    place = {**os.environ, "TMPDIR": str(short_folder)} if os.name == "posix" else dict(os.environ)
     demo = subprocess.Popen(
         [sys.executable, "-m", "access_review", "demo", "--port", "0"], stdout=subprocess.PIPE, text=True, encoding="utf-8", env=place
     )

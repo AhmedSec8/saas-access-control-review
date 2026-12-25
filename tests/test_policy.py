@@ -48,6 +48,7 @@ def test_the_policies_that_come_along_are_valid(path: Path) -> None:
         (lambda d: d["outcomes"].pop("hidden"), "say which status codes mean hidden"),
         (lambda d: d["requirements"]["8.2.2"].update(checked_by=["matrx"]), 'there is no check "matrx"'),
         (lambda d: d["scenarios"]["own-list"]["steps"][0].pop("expect"), 'also needs "as", "on" and "expect"'),
+        (lambda d: d.update(title="Notes"), "title: write a text as {ar: ..., en: ...}"),
         (lambda d: d.update(title={}), 'title: a text needs "ar", "en" or both'),
         (lambda d: d["operations"]["read"]["request"].update(path="http://elsewhere.example/x"), 'a path starts with one "/"'),
         (lambda d: d["operations"]["read"]["request"].update(path="//elsewhere.example/x"), 'a path starts with one "/"'),
@@ -80,7 +81,10 @@ def test_a_mistake_is_named(write: Any, change: Callable[[dict[str, Any]], None]
             'scenarios.own-list, step 1: "@green.note" is neither',
         ),
         (lambda d: d["people"]["ana"]["headers"].update(Authorization="Bearer ${NOT_THERE}"), "people.ana: The environment has no NOT_THERE"),
-        (lambda d: d["objects"]["blue.note"].update(mark="Red plan 7f3a"), "has the same mark"),
+        (lambda d: d["objects"]["blue.note"].update(mark="Red plan 7f3a and more"), "contain each other, so a leak could not be told apart"),
+        (lambda d: d["scenarios"]["own-list"]["steps"][0].update({"with": {"number": 7}}), '"with" gives "number", and the request does not use it'),
+        (lambda d: d["people"]["ana"].update(companies=["green"]), 'people.ana: there is no company "green"'),
+        (lambda d: d["operations"]["write"].update(changes={"notes": 1}), 'operations.write: "storage" has no table "notes"'),
     ],
 )
 def test_a_request_that_cannot_be_made_is_named_before_anything_is_sent(write: Any, change: Callable[[dict[str, Any]], None], message: str) -> None:
@@ -104,11 +108,19 @@ def test_one_language_is_enough(write: Any) -> None:
             only_english(value)
 
     policy, _ = policies.load(write(only_english))
-    assert languages_of(policy, "both") == ("en",)
-    with pytest.raises(PolicyError, match="title: no text in Arabic"):
-        languages_of(policy, "ar")
+    assert languages_of(policy, None) == (("en",), "")
+    for choice in ("ar", "both"):
+        with pytest.raises(PolicyError, match="No report in Arabic: it has no text for title"):
+            languages_of(policy, choice)
     policy, _ = policies.load(EXAMPLE)
-    assert languages_of(policy, "both") == ("ar", "en")
+    assert languages_of(policy, None) == (("en", "ar"), "")
+
+
+def test_a_forgotten_text_does_not_silently_cost_a_language(write: Any) -> None:
+    policy, _ = policies.load(write(lambda d: d["operations"]["read"]["title"].pop("ar")))
+    languages, told = languages_of(policy, None)
+    assert languages == ("en",)
+    assert told == "No report in Arabic: it has no text for operations.read.title"
 
 
 def test_another_host_needs_a_named_permission(write: Any) -> None:
@@ -145,7 +157,7 @@ def test_secrets_stay_out_of_the_record(write: Any) -> None:
         data["people"]["ana"]["headers"] = {"Authorization": "Bearer very-secret-2"}
         data["storage"] = {"url": "postgresql://reader:very-secret-3@127.0.0.1/app", "tables": {"notes": "SELECT 1"}}
         data["sign_in"] = {"method": "POST", "path": "/x", "body": {"name": "{name}", "password": "very-secret-4"}}
-        data["reset"]["body"] = {"key": "very-secret-5"}
+        data["reset"].update(path="/start-again?key=very-secret-6", body={"key": "very-secret-5"})
 
     policy, _ = policies.load(write(add))
     assert "very-secret" in policy.model_dump_json()

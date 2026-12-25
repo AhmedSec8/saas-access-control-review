@@ -38,8 +38,8 @@ The policy is written from what the companies want and not from the server's cod
 For every step three things are compared:
 
 - **The answer.** Its status code, by the meaning the policy gives it.
-- **Its content.** Every order has a note with a random number, and every company a name and a member of its own. If one of these appears in an answer to somebody else, data leaked, whatever the status code says.
-- **The stored data.** Every table with data, including people and sessions, is read before and after with a login of its own that can only read. Every row that was added, changed or removed is counted by company and table.
+- **Its content.** Every order has a note with a random number, and every company a name and a member of its own. If one of these appears in an answer to somebody else, data leaked, whatever the status code says. Headers and escaped letters are searched as well.
+- **The stored data.** Every table, including people, sessions and the permissions of the roles, is read before and after with a login of its own that can only read. Every row that was added, changed or removed is counted by company and table.
 
 | Verdict | Meaning |
 |---|---|
@@ -50,12 +50,12 @@ For every step three things are compared:
 
 **When does a refusal count?** An expired token is refused everywhere, and a record that was deleted is hidden from everybody. Both would look like perfect protection. Therefore:
 
-- The person must have got something done in the same review.
-- Somebody permitted must have reached the record, and after the refused attempt. The table is run in that order: first everybody who has to be refused, then the others.
-- "Not found" is compared with the answers for two identifiers that do not exist. What these two have in common must be the same, including the headers.
+- The person must get something done after the refusal, and it must be something that the app refuses without a session. If the policy has nothing of the kind at the right moment, the review asks once more at the end.
+- The record must have been there: either the database showed it right before, or somebody permitted opens it right after.
+- "Not found" is compared with the answers for identifiers that do not exist, for each part of the address, including the headers. Answers differ for many harmless reasons, so only a difference that is there every time in up to eight rounds counts.
 - After signing out, the old session is sent again, although the app has told the browser to forget it.
 - The data must be back at its start before each test. A table that never returns a row counts as not read.
-- A query that has to find nothing comes with one that shows that there was something to find.
+- A query that has to find nothing comes with one that shows that there was something to find, and the database must know the session it runs for.
 
 **Would the judge notice a mistake?** After each run every passed step is judged again with a false expectation, and again with a foreign change in the recording. The report shows how many were noticed. The tests also run whole reviews with policies that ask for something else than the app does, and open each row level policy of a temporary database in turn. Those must fail in the right place.
 
@@ -83,6 +83,7 @@ The review itself had mistakes too, and they were the worse kind: it could say "
 - Without access to the database (`storage`) it judges the answers only, and the report says so.
 - It counts which records changed, not whether each new value is right.
 - A leak is only noticed if it contains one of the known texts.
+- A refused change to the data of an app without `storage` is only noticed if the record can no longer be opened.
 - Simultaneous requests are repeated chances, not a proof. That no write can slip in follows from the lock. Without it, this test failed in 30 of 40 runs; with it, in none of 40.
 - Stolen passwords, network, server settings and denial of service are outside its scope. The orders desk does not limit sign-in attempts, and an order that is created again after a lost answer exists twice.
 - The ASVS table covers the checked operations. It does not mean that a whole app meets the standard.

@@ -6,7 +6,7 @@ import json
 import runpy
 import secrets
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -92,10 +92,10 @@ def test_an_app_that_is_not_there_is_not_a_pass(notes: Policy) -> None:
 
 
 def test_the_stored_data_decides_and_not_only_the_answer() -> None:
-    """The app does what it should. The policy says that an edit adds a refund as well, and only the store can tell."""
+    """The app does what it should. The policy says that an edit changes a membership as well, and only the store can tell."""
     policy, _ = policies.load(POLICY)
     data = policy.model_dump(by_alias=True, mode="json")
-    data["operations"]["edit_order"]["changes"] = {"orders": 1, "events": 1, "refunds": 1}
+    data["operations"]["edit_order"]["changes"] = {"orders": 1, "events": 1, "memberships": 1}
     data.update(scenarios={}, database={}, screen=None, investigated={}, requirements={})
     data["matrix"]["rows"] = {name: data["matrix"]["rows"][name] for name in ("edit_draft", "list_orders")}
     data["operations"] = {name: data["operations"][name] for name in ("edit_order", "list_orders")}
@@ -140,6 +140,88 @@ def test_somebody_who_was_never_signed_in_is_not_evidence(notes: Policy) -> None
     assert found["read/red/editor"] == "PASS"
 
 
+def test_a_page_that_is_open_to_everybody_proves_no_session(notes: Policy) -> None:
+    """Eva's token has expired. That she still gets a page which nobody has to sign in for must not make up for it."""
+
+    def wrong(data: dict[str, Any]) -> None:
+        data["people"]["eva"]["headers"]["Authorization"] = "Bearer expired"
+        data["outcomes"].update(signed_out=[402], refused=[403, 401], hidden=[404])
+        data["operations"]["start"] = {"title": {"en": "x"}, "request": {"method": "POST", "path": "/start-again"}}
+        data["matrix"]["actors"] = [actor for actor in data["matrix"]["actors"] if actor["id"] in ("editor", "outsider")]
+        data["matrix"]["companies"] = {"red": {"editor": "ana", "outsider": "eva"}}
+        data["matrix"]["rows"] = {
+            "read": {"do": "read", "on": "note", "expect": {"editor": "allowed", "outsider": "refused"}},
+            "start": {"do": "start", "expect": {"editor": "allowed", "outsider": "allowed"}},
+        }
+        data["operations"] = {name: data["operations"][name] for name in ("read", "start", "list")}
+        data["scenarios"]["own-list"]["steps"].pop()
+
+    found = verdicts(changed(notes, wrong))
+    assert found["start/red/outsider"] == "PASS"
+    assert found["read/red/outsider"] == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("identifier", ["999", "@blue.note"])
+def test_a_scenario_also_needs_a_record_that_is_there(notes: Policy, identifier: str) -> None:
+    """Another record under one's own address. Nobody else in this policy opens the note of the blue team."""
+
+    def ask(data: dict[str, Any]) -> None:
+        step = {"as": "ana", "do": "read", "on": "red.note", "with": {"id": identifier}, "expect": "hidden", "note": {"en": "x"}}
+        data["scenarios"]["other"] = {"title": {"en": "x"}, "question": {"en": "x"}, "steps": [step]}
+
+    def and_a_witness(data: dict[str, Any]) -> None:
+        ask(data)
+        data["scenarios"]["other"]["steps"].append({"as": "eva", "do": "read", "on": "blue.note", "expect": "allowed", "note": {"en": "x"}})
+
+    assert verdicts(changed(notes, ask))["other"] == "INCONCLUSIVE"
+    assert verdicts(changed(notes, and_a_witness))["other"] == ("PASS" if identifier == "@blue.note" else "INCONCLUSIVE")
+
+
+def test_a_record_that_was_deleted_in_between_is_not_evidence(notes: Policy) -> None:
+    """The other team gets "not found" in a scenario, and nobody opens the note there. That it can be opened elsewhere is no help."""
+
+    def ask(data: dict[str, Any]) -> None:
+        step = {"as": "eva", "do": "write", "on": "red.note", "expect": "hidden", "note": {"en": "x"}}
+        data["scenarios"]["other"] = {"title": {"en": "x"}, "question": {"en": "x"}, "steps": [step]}
+        data["operations"]["read"]["request"]["method"] = "POST"  # so that no witness can be asked
+        data["outcomes"]["hidden"] = [404]
+        data["matrix"]["rows"] = {"write": data["matrix"]["rows"]["write"]}
+        data["operations"] = {name: data["operations"][name] for name in ("write", "list")}
+
+    found = verdicts(changed(notes, ask))
+    assert found["write/red/outsider"] == "PASS"  # an editor changed the note afterwards, on the same data
+    assert found["other"] == "INCONCLUSIVE"
+
+
+def test_signing_out_in_the_table_does_not_disturb_the_others(lab: Any) -> None:
+    policy, _ = policies.load(POLICY)
+    data = policy.model_dump(by_alias=True, mode="json")
+    everybody = dict.fromkeys(["owner", "manager", "staff", "outsider"], "allowed") | {"nobody": "signed_out"}
+    data["matrix"]["rows"] = {"sign_out": {"do": "sign_out", "expect": everybody}, "edit_sent": data["matrix"]["rows"]["edit_sent"]}
+    data["operations"] = {name: data["operations"][name] for name in ("sign_out", "edit_order")}
+    data.update(scenarios={}, database={}, screen=None, investigated={}, requirements={})
+    runner = Runner(Policy.model_validate(data), lab)
+    try:
+        found = {case.id: case.steps[0].answers[0].status for case in runner.run()}
+    finally:
+        runner.close()
+    assert found["edit_sent/cedar/owner"] == 200
+    assert 401 not in {status for name, status in found.items() if not name.endswith("nobody")}
+
+
+def test_a_database_check_needs_a_valid_session(lab: Any) -> None:
+    """A stranger finds nothing either."""
+    policy, _ = policies.load(POLICY)
+    runner = Runner(policy, lab)
+    try:
+        runner.connector.sign_in_everybody()
+        lab.do("expire_session layla")
+        cases = judge([runner._database_case("change-order")], policy, [], [])
+    finally:
+        runner.close()
+    assert next(case.verdict for case in cases if case.id == "change-order") is Verdict.INCONCLUSIVE
+
+
 def test_a_record_that_is_not_there_is_not_evidence(notes: Policy) -> None:
     def gone(data: dict[str, Any]) -> None:
         data["objects"]["red.old"] = {"company": "red", "id": "77"}
@@ -159,12 +241,18 @@ def test_a_record_that_is_not_there_is_not_evidence(notes: Policy) -> None:
         ("خطة الفريق 7f3a", json.dumps({"hint": "خطة الفريق 7f3a"})),  # JSON that escapes every Arabic letter
         ('Plan "A" 7f3a', json.dumps({"hint": 'Plan "A" 7f3a'})),
         ("Fish & Chips 7f3a", "<p>Fish &amp; Chips 7f3a</p>"),
+        ("خطة الفريق 7f3a", "<!-- " + json.dumps("خطة الفريق 7f3a") + " -->"),  # and JSON that does not call itself JSON
     ],
 )
 def test_a_leak_is_found_however_the_text_is_written(mark: str, text: str) -> None:
     kind = "application/json" if text.startswith("{") else "text/html"
     assert contains(httpx.Response(403, headers={"content-type": kind}, text=text), mark)
     assert not contains(httpx.Response(403, headers={"content-type": kind}, text=text), "something else")
+
+
+def test_a_leak_in_a_header_is_found() -> None:
+    answer = httpx.Response(403, headers={"content-disposition": "attachment; filename*=UTF-8''Red%20plan%207f3a.pdf"})
+    assert contains(answer, "Red plan 7f3a")
 
 
 def test_after_signing_out_the_old_session_is_really_used(monkeypatch: pytest.MonkeyPatch, lab: Any) -> None:
@@ -215,7 +303,7 @@ def test_the_database_checks_would_notice_each_missing_policy(desk: Any) -> None
                         continue
                     admin.execute(change + sql.SQL(f" {part} (true)"))
                     cases = [runner._database_case(one) for one in policy.database]
-                    failed = [case for case in judge(cases, policy, []) if case.kind == "database" and case.verdict is Verdict.FAIL]
+                    failed = [case for case in judge(cases, policy, [], []) if case.kind == "database" and case.verdict is Verdict.FAIL]
                     if not failed:
                         unnoticed.append(f"{table}.{name} {part}")
                     admin.execute(change + sql.SQL(f" {part} ({value})"))
@@ -262,6 +350,21 @@ def test_a_header_can_give_a_hidden_record_away(notes: Policy) -> None:
 
     made = connector(notes, answer)
     assert made.call("ana", "read", "blue.note", {}, 0).like_unknown is False
+    made.close()
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        lambda: {"X-Response-Time": f"{secrets.randbelow(3000) / 1000}ms"},
+        lambda: {"X-Served-By": f"web-{secrets.randbelow(2)}"},
+        lambda: {"X-Nonce": secrets.token_urlsafe(9)},
+        lambda: {"Server-Timing": f"app;dur={secrets.randbelow(4)}"},
+    ],
+)
+def test_harmless_differences_never_look_like_a_leak(notes: Policy, header: Callable[[], dict[str, str]]) -> None:
+    made = connector(notes, lambda request: httpx.Response(404, headers=header(), json={"code": "not_found", "id": secrets.token_urlsafe(9)}))
+    assert {made.call("ana", "read", "blue.note", {}, 0).like_unknown for _ in range(150)} == {True}
     made.close()
 
 

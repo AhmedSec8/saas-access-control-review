@@ -12,7 +12,12 @@
 </section>
 {% endfor %}
 </div>
-<p class="dim">{{ t('passed', passed=passed, all=run.cases|length) }}{% for kind in ('matrix', 'scenario', 'database', 'screen') if kinds[kind] %}{{ t('passed_of.' ~ kind, n=kinds[kind]|length) }}{% endfor %}</p>
+<ul class="plain dim">
+<li>{{ t('passed', passed=passed, all=run.cases|length) }}</li>
+{% for kind in ('matrix', 'scenario', 'database', 'screen') if kinds[kind] %}
+<li>{{ t('passed_of.' ~ kind, passed=kinds[kind]|selectattr('verdict', 'equalto', Verdict.PASS)|list|length, all=kinds[kind]|length) }}</li>
+{% endfor %}
+</ul>
 
 {% if troubled %}
 <h2>{{ t('problems.heading') }}</h2>

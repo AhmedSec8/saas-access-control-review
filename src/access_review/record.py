@@ -28,7 +28,9 @@ class Answer(Entry):
     do: str
     on: str
     target: str
-    """The record that was asked for. Not always [on]: a request can name one company and a record of another."""
+    """The record that was asked for: its name in the policy, or its identifier if the policy has no name for it."""
+    present: bool = False
+    """Whether the store showed this record right before."""
     method: str
     path: str
     body: dict[str, Any] | None = None
@@ -42,7 +44,7 @@ class Answer(Entry):
     marks: list[str] = []
     """Objects whose private text was in the answer, such as cedar.sent."""
     compared: bool = False
-    """Whether the request names a record, so that a "not found" can be compared with one for a record that does not exist."""
+    """Whether the request names something, so that a "not found" can be compared with one for something that does not exist."""
     like_unknown: bool | None = None
     """The result of that comparison. null if there was none."""
     started: float = 0
@@ -73,6 +75,8 @@ class StepResult(Entry):
     expected_changes: Changes = {}
     must_show: list[str] = []
     answers: list[Answer] = []
+    witness: Answer | None = None
+    """Somebody permitted who opened the same record right after a refusal, if the store could not tell that it was there."""
     changes: Changes | None = None
     read_store: bool = True
     from_the_start: bool = True
@@ -86,6 +90,7 @@ class FactResult(Entry):
     equals: int | None = None
     at_least: int | None = None
     value: int | None = None
+    error: str | None = None
     verdict: Verdict = Verdict.NOT_RUN
 
 
@@ -100,6 +105,8 @@ class Case(Entry):
     observed: str | int | None = None
     given: int | None = None
     """How many rows there were to find."""
+    signed_in: bool = True
+    """Whether the database knew the session."""
     screen: dict[str, str] = {}
     verdict: Verdict = Verdict.NOT_RUN
 
@@ -138,8 +145,10 @@ class Run(Entry):
     policy_sha256: str
     cases: list[Case]
     controls: Controls
-    silent_tables: list[str] = []
-    """Tables that never returned a single row. Seeing no change in them proves nothing."""
+    silent: list[str] = []
+    """Tables that never returned a row, and companies without one. Seeing no change there proves nothing."""
+    controls_sent: list[Answer] = []
+    """Requests that are no checks: whether a page is open to everybody, and whether a person is still signed in."""
     shots: list[Shot] = []
 
     def text(self) -> str:

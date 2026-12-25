@@ -26,12 +26,12 @@ work:
   FAIL: No. A permitted operation did not succeed, or changed more than it should. Details below.
   INCONCLUSIVE: Not decided, because part of the evidence is missing.
   NOT_RUN: Not checked.
-passed: "Checks passed: {passed} of {all}."
+passed: "Checks passed: {passed} of {all}"
 passed_of:
-  matrix: " Table of permissions: {n}."
-  scenario: " Tests with several steps: {n}."
-  database: " Database alone: {n}."
-  screen: " On screen: {n}."
+  matrix: "Table of permissions: {passed} of {all}"
+  scenario: "Tests with several steps: {passed} of {all}"
+  database: "Database alone: {passed} of {all}"
+  screen: "On screen: {passed} of {all}"
 
 problems:
   step: "Step {number}: {note}"
@@ -47,10 +47,12 @@ problem:
   store: "What changed in the database: {actual}. Expected: {expected}."
   other_company: "Data of another company changed that has nothing to do with the operation: {actual}."
   not_compared: The answer could not be compared with the one for an identifier that does not exist, so it is not known whether it reveals the record.
-  never_worked: "Nothing that {who} did succeeded in the whole review, so this person may not have been signed in at all. Add something they are permitted to do."
-  never_reached: "Nobody who is permitted to reached this record after the attempt ({objects}), so there is no evidence that it was there."
+  never_worked: "There is no evidence that {who} was signed in when this was refused: nothing that needs a session succeeded for this person afterwards. Add something to the policy that they are permitted to read."
+  never_reached: "There is no evidence that the record was there when it was refused: {objects}. Add somebody to the policy who is permitted to open it."
   not_reset: The data was not back at its start before this test.
-  silent_tables: "These tables did not return a single row in the whole review: {tables}. Seeing no change in them proves nothing."
+  silent: "The database showed no row of these tables or companies in the whole review: {objects}. Seeing no change there proves nothing."
+  session_unknown: The session of this person was not valid when the query ran, so the result proves nothing.
+  fact_error: "This value could not be read from the database: {reason}"
   nothing_to_find: There was nothing in the database to find, so an empty result proves nothing.
   no_answer: "No answer that could be judged ({reason})."
   store_not_read: The database could not be read, so it is not known whether anything changed.

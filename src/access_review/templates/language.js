@@ -9,5 +9,5 @@
     document.title = page.dataset.title;
   };
   for (const page of pages) document.getElementById(`show-${page.lang}`)?.addEventListener("change", () => show(page.lang));
-  if (pages.length > 1) show(navigator.languages.map((name) => name.split("-")[0]).find((name) => pages.some((one) => one.lang === name)));
+  if (pages.length > 1) show(navigator.languages.map((name) => name.split("-")[0]).find((name) => pages.some((one) => one.lang === name)) ?? "en");
 })();

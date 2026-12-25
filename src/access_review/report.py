@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
+import re
 from collections import Counter
 from collections.abc import Mapping
 from datetime import datetime
@@ -15,11 +17,12 @@ import yaml
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
+from .evaluate import DENIED
 from .policy import Outcome, Part, Policy, PolicyError, Words, missing_text
 from .record import Case, Changes, Problem, Run, StepResult, Verdict, worst
 
 Language = Literal["ar", "en"]
-LANGUAGES: tuple[Language, ...] = ("ar", "en")
+LANGUAGES: tuple[Language, ...] = ("en", "ar")
 
 
 @cache
@@ -34,14 +37,25 @@ def code(value: object) -> Markup:
     return Markup('<bdi dir="ltr">{}</bdi>').format(value)
 
 
-def languages_of(source: Part, choice: str) -> tuple[Language, ...]:
-    """The languages of a report: the chosen one, or all in which the file is completely written."""
-    missing = {language: list(missing_text(source, language)) for language in LANGUAGES if choice in (language, "both")}
-    complete = tuple(language for language, places in missing.items() if not places)
-    if not complete:
-        told = [f"- {place}: no text in {'Arabic' if language == 'ar' else 'English'}" for language, places in missing.items() for place in places]
-        raise PolicyError("The file is not complete in any language for the report:\n" + "\n".join(told))
-    return complete
+def languages_of(source: Part, choice: str | None) -> tuple[tuple[Language, ...], str]:
+    """
+    The languages of a report, and what to tell about them. Without a choice these are all in which the file is completely
+    written. A text that somebody has forgotten must not silently cost the whole language.
+    """
+    wanted = [language for language in LANGUAGES if choice in (None, "both", language)]
+    missing = {language: list(missing_text(source, language)) for language in wanted}
+    complete = tuple(language for language in wanted if not missing[language])
+    told = "\n".join(_told(language, places) for language, places in missing.items() if places)
+    if not complete or (choice == "both" and told):
+        raise PolicyError(told)
+    count = len(list(missing_text(source, None)))
+    forgotten = any(0 < len(places) < count for places in missing.values())
+    return complete, told if forgotten else ""
+
+
+def _told(language: Language, places: list[str]) -> str:
+    more = f" and {len(places) - 5} more" if len(places) > 5 else ""
+    return f"No report in {'Arabic' if language == 'ar' else 'English'}: it has no text for {', '.join(places[:5])}{more}"
 
 
 class Speaker:
@@ -122,7 +136,7 @@ class ReviewText(Speaker):
             values = {key: self.counts(value) for key, value in problem.values.items()}
         elif problem.code in ("store", "other_company"):
             values = {key: self.changes(value) for key, value in problem.values.items()}
-        elif "objects" in values or "tables" in values:
+        elif "objects" in values:
             values = {key: self.join([code(name) for name in value]) for key, value in problem.values.items()}
         elif problem.code == "never_worked":
             values = {"who": code(self.policy.people[problem.values["who"]].name)}
@@ -145,8 +159,12 @@ class ReviewText(Speaker):
                 if fact.verdict is not Verdict.PASS:
                     wanted = fact.at_least if fact.equals is None else fact.equals
                     rest.append(self.fact(self.words(scenario.facts[fact.number - 1].title), fact.value, wanted))
-        if case.kind == "database" and case.observed != self.policy.database[case.id].expect:
+                    if fact.error:
+                        rest.append(self("problem.fact_error", reason=code(fact.error)))
+        if case.kind == "database" and case.steps and case.observed != self.policy.database[case.id].expect:
             rest.append(self("problem.database", value=self.observed(case)))
+        elif case.kind == "database" and not case.signed_in:
+            rest.append(self("problem.session_unknown"))
         elif case.kind == "database" and self.policy.database[case.id].given and not case.given:
             rest.append(self("problem.nothing_to_find"))
         if case.kind == "screen" and self.policy.screen:
@@ -181,20 +199,22 @@ def _is_about_access(case: Case, policy: Policy) -> bool:
     return case.kind != "scenario" or policy.scenarios[case.id].about == "access"
 
 
+def _access_steps(case: Case, policy: Policy) -> list[StepResult]:
+    """Everything that had to be refused counts, also in the middle of a test about work."""
+    ours = _is_about_access(case, policy)
+    return [step for step in case.steps if step.answers and (step.expected in DENIED or (ours and step.expected is not Outcome.ALLOWED))]
+
+
 def access_verdict(run: Run) -> Verdict:
     """Everything that had to be refused, and everything that reached somebody it does not belong to."""
     verdicts = []
     for case in run.cases:
-        ours = _is_about_access(case, run.policy)
-        steps = [step.verdict for step in case.steps if ours and step.expected is not Outcome.ALLOWED and step.answers]
-        verdicts += steps
+        verdicts += [step.verdict for step in _access_steps(case, run.policy)]
         verdicts += [Verdict.FAIL for step in case.steps if any(problem.code in REACHED for problem in step.problems)]
-        if ours:
+        if _is_about_access(case, run.policy):
             verdicts += [fact.verdict for fact in case.facts]
-            if case.kind in ("database", "screen") or (case.verdict is Verdict.INCONCLUSIVE and not case.steps):
+            if case.kind in ("database", "screen") or _is_cut_short(case, run.policy):
                 verdicts.append(case.verdict)
-            elif case.kind == "scenario" and len(case.steps) < len(run.policy.scenarios[case.id].steps):
-                verdicts.append(Verdict.INCONCLUSIVE)
     return worst(verdicts)
 
 
@@ -202,27 +222,30 @@ def work_verdict(run: Run) -> Verdict:
     """Everything that is permitted, and everything about work that has to come out right."""
     verdicts = []
     for case in run.cases:
-        work = case.kind == "scenario" and not _is_about_access(case, run.policy)
+        work = not _is_about_access(case, run.policy)
         verdicts += [step.verdict for step in case.steps if step.answers and (work or step.expected is Outcome.ALLOWED)]
         verdicts += [fact.verdict for fact in case.facts if work]
-        if work and len(case.steps) < len(run.policy.scenarios[case.id].steps):
-            verdicts.append(Verdict.INCONCLUSIVE)
+        if work and _is_cut_short(case, run.policy):
+            verdicts.append(case.verdict)
     return worst(verdicts)
+
+
+def _is_cut_short(case: Case, policy: Policy) -> bool:
+    return len(case.steps) < (len(policy.scenarios[case.id].steps) if case.kind == "scenario" else 1)
 
 
 def only_another_answer(run: Run) -> bool:
     """Whether everything that failed was refused all the same, for example with 404 where 403 was expected."""
     for case in run.cases:
-        if not _is_about_access(case, run.policy):
-            continue
-        if case.kind in ("database", "screen") and case.verdict is not Verdict.PASS:
+        if any(problem.code in REACHED for step in case.steps for problem in step.problems):
             return False
-        if any(fact.verdict is not Verdict.PASS for fact in case.facts):
-            return False
-        for step in case.steps:
-            if step.expected is Outcome.ALLOWED and not any(problem.code in REACHED for problem in step.problems):
-                continue
+        for step in _access_steps(case, run.policy):
             if any(problem.code != "outcome" or problem.values["actual"] == "allowed" for problem in step.problems):
+                return False
+        if _is_about_access(case, run.policy):
+            if any(fact.verdict is not Verdict.PASS for fact in case.facts) or _is_cut_short(case, run.policy):
+                return False
+            if case.kind in ("database", "screen") and case.verdict is not Verdict.PASS:
                 return False
     return True
 
@@ -250,6 +273,14 @@ def legend(run: Run) -> list[tuple[str, str]]:
             key = "hidden_same"
         found.append((f"matrix.legend.{key}", "/".join(sorted({str(answer.status) for answer in ours}))))
     return found
+
+
+def reasons(run: Run, case: Case) -> list[str]:
+    """In English and without markup, for the terminal."""
+    if any(True for _ in missing_text(run.policy, "en")):
+        return []
+    found = [str(problem) for part in ReviewText("en", run).problems_of(case) for problem in part["problems"]]
+    return [html.unescape(re.sub(r"<[^>]+>", "", text)) for text in dict.fromkeys(found)]
 
 
 def cells(run: Run, row: str) -> list[dict[str, Any]]:

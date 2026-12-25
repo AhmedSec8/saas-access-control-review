@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import webbrowser
+from contextlib import suppress
 from importlib.resources import as_file, files
 from pathlib import Path
 
@@ -20,9 +21,9 @@ from . import findings as own_findings
 from . import policy as policies
 from .evaluate import open_run
 from .lab import LabError, OrdersDesk
-from .policy import PolicyError
+from .policy import Part, PolicyError
 from .record import Run, Verdict
-from .report import access_verdict, languages_of, render, work_verdict
+from .report import Language, access_verdict, languages_of, reasons, render, work_verdict
 
 PASSED, FAILED, COULD_NOT_RUN, NOT_DECIDED = 0, 1, 2, 3
 COMMANDS = ("run", "demo", "render", "findings")
@@ -81,7 +82,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(title="commands", metavar="command", required=True)
 
     def languages(command: argparse.ArgumentParser) -> None:
-        command.add_argument("--language", choices=["ar", "en", "both"], default="both", help="language of the report (both, with a switch)")
+        command.add_argument("--language", choices=["ar", "en", "both"], help="language of the report (every one the texts are written in)")
 
     review = commands.add_parser("run", help="run every check and write the report")
     review.add_argument("--policy", type=Path, help="the policy of your own app (the orders desk that comes with this program)")
@@ -116,21 +117,26 @@ def _parser() -> argparse.ArgumentParser:
 def _review(given: argparse.Namespace) -> int:
     from .runner import review
 
-    if given.policy is None:
-        with as_file(files(__package__).joinpath("policies/orders-desk.yaml")) as path:
-            policy, sha256 = policies.load(path)
-    else:
-        policy, sha256 = policies.load(given.policy)
-    if not policy.lab and (given.browser or given.database_url):
-        raise PolicyError("--browser and --database-url are for the orders desk that comes along, not for an app of your own")
-    if given.browser:
-        from .browser import check_installed
-
-        check_installed()
-    languages = languages_of(policy, given.language)
     results, report = _prepare(given.output)
-    print(f"Reviewing {policy.base_url or 'the orders desk, on this computer'}", flush=True)
-    run = review(policy, sha256, database_url=given.database_url, browser=given.browser)
+    try:
+        if given.policy is None:
+            with as_file(files(__package__).joinpath("policies/orders-desk.yaml")) as path:
+                policy, sha256 = policies.load(path)
+        else:
+            policy, sha256 = policies.load(given.policy)
+        if not policy.lab and (given.browser or given.database_url):
+            raise PolicyError("--browser and --database-url are for the orders desk that comes along, not for an app of your own")
+        if given.browser:
+            from .browser import check_installed
+
+            check_installed()
+        languages = _languages(policy, given.language)
+        print(f"Reviewing {policy.base_url or 'the orders desk, on this computer'}", flush=True)
+        run = review(policy, sha256, database_url=given.database_url, browser=given.browser)
+    except BaseException:
+        with suppress(OSError):
+            given.output.rmdir()  # only if there is nothing in it
+        raise
     results.write_text(run.text(), "utf-8", newline="\n")
     report.write_text(render(run, languages), "utf-8", newline="\n")
     code = _tell(run)
@@ -138,6 +144,13 @@ def _review(given: argparse.Namespace) -> int:
     if given.open:
         webbrowser.open(report.resolve().as_uri())
     return code
+
+
+def _languages(source: Part, choice: str | None) -> tuple[Language, ...]:
+    languages, told = languages_of(source, choice)
+    if told:
+        print(told, file=sys.stderr)
+    return languages
 
 
 def _prepare(folder: Path) -> tuple[Path, Path]:
@@ -166,6 +179,8 @@ def _tell(run: Run) -> int:
     for case in run.cases:
         if case.verdict is not Verdict.PASS:
             print(f"  {words[case.verdict]}: {case.id}")
+            for reason in reasons(run, case)[:3]:
+                print(f"      {reason}")
     return FAILED if Verdict.FAIL in verdicts else PASSED if verdicts and set(verdicts) == {Verdict.PASS} else NOT_DECIDED
 
 
@@ -193,7 +208,7 @@ def _render(given: argparse.Namespace) -> int:
     except ValueError:
         raise PolicyError(f"{given.results} is not a results file of this version") from None
     output = given.output or given.results.with_name("report.html")
-    output.write_text(render(run, languages_of(run.policy, given.language)), "utf-8", newline="\n")
+    output.write_text(render(run, _languages(run.policy, given.language)), "utf-8", newline="\n")
     print(f"Report: {output.resolve()}")
     return PASSED
 
@@ -207,7 +222,7 @@ def _findings(given: argparse.Namespace) -> int:
         return PASSED
     found = own_findings.load(given.file)
     output = given.output or given.file.with_suffix(".html")
-    output.write_text(own_findings.render(found, given.file.parent, languages_of(found, given.language)), "utf-8", newline="\n")
+    output.write_text(own_findings.render(found, given.file.parent, _languages(found, given.language)), "utf-8", newline="\n")
     print(f"Report: {output.resolve()}")
     return PASSED
 

@@ -21,6 +21,7 @@ class Store:
     def __init__(self, url: str, storage: Storage) -> None:
         self._storage = storage
         self._seen: set[str] = set()
+        self._companies: set[str] = set()
         try:
             self._connection = psycopg.connect(url, autocommit=True)
         except psycopg.Error as problem:
@@ -35,10 +36,10 @@ class Store:
         row = self._connection.execute("SELECT split_part(version(), ' ', 1) || ' ' || current_setting('server_version')").fetchone()
         return str(row[0]) if row else "PostgreSQL"
 
-    @property
-    def silent_tables(self) -> list[str]:
-        """Tables without a single row in the whole run: empty, or hidden from this login."""
-        return [table for table in self._storage.tables if table not in self._seen]
+    def silent(self, companies: dict[str, str]) -> list[str]:
+        """Tables without a single row in the whole run, and companies without one: empty, or hidden from this login."""
+        tables = [table for table in self._storage.tables if table not in self._seen]
+        return tables + sorted({name for company, name in companies.items() if company not in self._companies})
 
     def picture(self) -> Picture:
         """Every row as key, company and hash, all from the same moment."""
@@ -63,6 +64,7 @@ class Store:
             found[str(key)] = (None if company is None else str(company), hashlib.sha256(str(content).encode()).hexdigest())
         if found:
             self._seen.add(table)
+        self._companies |= {company for company, _ in found.values() if company is not None}
         return found
 
     def is_at_the_start(self, picture: Picture) -> bool:
@@ -95,6 +97,18 @@ def difference(before: Picture, after: Picture, objects: Objects) -> Changes:
                 for company in {row[0] for row in (old.get(key), new.get(key)) if row}:
                     changes[SHARED if company is None else objects.companies.get(company, "?")][table] += 1
     return {company: dict(tables) for company, tables in changes.items()}
+
+
+def shows(picture: Picture, identifier: str) -> bool:
+    """Whether some row has this identifier as its key."""
+    return any(identifier in rows for rows in picture.values())
+
+
+def knows(url: str, session: str) -> bool:
+    """Whether the database accepts this session. A stranger finds nothing either, and is refused as well."""
+    with psycopg.connect(url) as connection:
+        connection.execute("SELECT set_config('app.session', %s, true)", [session])
+        return connection.execute("SELECT app.current_user_id() IS NOT NULL").fetchone() == (True,)
 
 
 def ask_as_server(url: str, check: DatabaseCheck, session: str | None, names: dict[str, str], own: set[str]) -> str | int:

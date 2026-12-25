@@ -288,8 +288,8 @@ class Policy(Part):
             update={
                 "people": people,
                 "storage": self.storage.model_copy(update={"url": HIDDEN if self.storage.url else None}) if self.storage else None,
-                "sign_in": self.sign_in.model_copy(update={"body": None}) if self.sign_in else None,
-                "reset": self.reset.model_copy(update={"body": None}) if self.reset else None,
+                "sign_in": self.sign_in.model_copy(update=_bare(self.sign_in)) if self.sign_in else None,
+                "reset": self.reset.model_copy(update=_bare(self.reset)) if self.reset else None,
             }
         )
 
@@ -369,14 +369,18 @@ class Policy(Part):
         return found
 
 
-def missing_text(part: BaseModel, language: str, where: str = "") -> Iterator[str]:
-    """The places at which there is no text in this language."""
+def _bare(request: Request) -> dict[str, Any]:
+    return {"path": request.path.partition("?")[0], "body": None}
+
+
+def missing_text(part: BaseModel, language: str | None, where: str = "") -> Iterator[str]:
+    """The places at which there is no text in this language. Without a language, all places for texts."""
     for name in type(part).model_fields:
         value = getattr(part, name)
         children = value.items() if isinstance(value, dict) else enumerate(value, start=1) if isinstance(value, list) else [(None, value)]
         for key, child in children:
             place = ".".join(str(piece) for piece in (where, name, key) if piece not in ("", None))
-            if isinstance(child, Words) and getattr(child, language) is None:
+            if isinstance(child, Words) and (language is None or getattr(child, language) is None):
                 yield place
             elif isinstance(child, BaseModel) and not isinstance(child, Words):
                 yield from missing_text(child, language, place)
@@ -417,7 +421,8 @@ def _lines(problem: ValidationError) -> list[str]:
     lines = []
     for error in problem.errors():
         where = ".".join(str(part) for part in error["loc"])
-        for text in error["msg"].removeprefix("Value error, ").splitlines():
+        told = "write a text as {ar: ..., en: ...}" if error["type"] == "model_type" and "Words" in error["msg"] else error["msg"]
+        for text in told.removeprefix("Value error, ").splitlines():
             lines.append(f"- {where}: {text}" if where else f"- {text}")
     return lines
 

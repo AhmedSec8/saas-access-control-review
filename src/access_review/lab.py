@@ -29,7 +29,9 @@ ONLY_THERE = {"cedar": "omar", "palm": "rami"}
 def new_folder() -> Path:
     """Only for this user, and with a short path: the name of a socket may only have about 100 characters."""
     if os.name == "posix":
-        return Path(tempfile.mkdtemp(prefix="orders-desk-"))
+        usual = Path(tempfile.gettempdir()).resolve()
+        short = "/tmp" if len(str(usual)) > 60 and Path("/tmp").is_dir() else None  # noqa: S108 - mkdtemp makes it private
+        return Path(tempfile.mkdtemp(prefix="orders-desk-", dir=short))
     # On Windows PostgreSQL gives up its administrator rights first, and then cannot enter a folder that mkdtemp has locked.
     # The temporary folder belongs to the user alone there.
     folder = Path(tempfile.gettempdir()) / f"orders-desk-{secrets.token_hex(4)}"

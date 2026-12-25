@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Iterator
 from importlib.resources import files
 from pathlib import Path
@@ -17,6 +18,12 @@ from access_review.runner import review
 
 POLICY = Path(str(files("access_review").joinpath("policies/orders-desk.yaml")))
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "notes-app" / "policy.yaml"
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if sys.platform == "win32":
+        # Python's event loop there leaves connections to the garbage collector when a server stops.
+        config.addinivalue_line("filterwarnings", "ignore::pytest.PytestUnraisableExceptionWarning")
 
 
 @pytest.fixture(scope="session")

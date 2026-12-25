@@ -7,24 +7,24 @@ missing makes it INCONCLUSIVE, and only what is proven to be wrong makes it FAIL
 
 from __future__ import annotations
 
-from collections import Counter
-from dataclasses import dataclass, field
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field, replace
 
 from .policy import Outcome, Policy
 from .record import SHARED, Answer, Case, Changes, Controls, FactResult, Problem, Run, StepResult, Verdict, worst
+
+DENIED = {Outcome.REFUSED, Outcome.HIDDEN, Outcome.SIGNED_OUT}
 
 
 @dataclass(frozen=True)
 class Context:
     """What the rest of the run says about a single step."""
 
-    worked: frozenset[str] = frozenset()
-    """People who got something done at least once. Others may never have been signed in, and are refused for that."""
+    signed_in: dict[str, list[float]] = field(default_factory=dict)
+    """When a person got something done that is not open to everybody. Without that, a refusal may have another reason."""
     reached: dict[str, float] = field(default_factory=dict)
-    """Records that somebody reached, and when last. Others may not have been there at all."""
-    silent_tables: tuple[str, ...] = ()
-    in_order: bool = False
-    """Whether a record has to be reached after a refusal, and not at any time."""
+    """When somebody last reached a record. Without that, it may not have been there."""
+    silent: tuple[str, ...] = ()
 
 
 def judge_step(step: StepResult, context: Context) -> tuple[Verdict, list[Problem]]:
@@ -56,11 +56,13 @@ def _judge_answer(answer: Answer, step: StepResult, context: Context, wrong: lis
     if answer.outcome in (None, Outcome.ALLOWED):
         return
     # A refusal says something about permissions only if the person was signed in and the record was there.
-    if answer.who is not None and answer.who not in context.worked:
-        missing.append(Problem(code="never_worked", values={"who": answer.who}))
+    if answer.who is not None:
+        before = answer.outcome is Outcome.SIGNED_OUT  # the session has to have been good, and otherwise still be good
+        if not any((time < answer.started) is before for time in context.signed_in.get(answer.who, [])):
+            missing.append(Problem(code="never_worked", values={"who": answer.who}))
     if answer.outcome in (Outcome.REFUSED, Outcome.HIDDEN):
-        last = context.reached.get(answer.target)
-        if last is None or (context.in_order and last < answer.started):
+        seen = step.witness is not None and step.witness.outcome is Outcome.ALLOWED and step.witness.target == answer.target
+        if not (answer.present or seen or context.reached.get(answer.target, -1) > answer.started):
             missing.append(Problem(code="never_reached", values={"objects": [answer.target]}))
 
 
@@ -82,8 +84,8 @@ def _judge_outcomes(step: StepResult, wrong: list[Problem]) -> None:
 def _judge_store(step: StepResult, context: Context, wrong: list[Problem], missing: list[Problem]) -> None:
     if not step.from_the_start:
         missing.append(Problem(code="not_reset"))
-    if context.silent_tables:
-        missing.append(Problem(code="silent_tables", values={"tables": list(context.silent_tables)}))
+    if context.silent:
+        missing.append(Problem(code="silent", values={"objects": list(context.silent)}))
     if step.changes is None:
         missing.append(Problem(code="store_not_read"))
         return
@@ -131,7 +133,7 @@ def judge_case(case: Case, policy: Policy, context: Context) -> None:
 
 def _judge_database(case: Case, policy: Policy) -> Verdict:
     check = policy.database[case.id]
-    if case.observed is None or str(case.observed).startswith("error") or (check.given is not None and not case.given):
+    if case.observed is None or str(case.observed).startswith("error") or not case.signed_in or (check.given is not None and not case.given):
         return Verdict.INCONCLUSIVE
     return Verdict.PASS if case.observed == check.expect else Verdict.FAIL
 
@@ -155,31 +157,47 @@ def expected_cases(policy: Policy) -> list[Case]:
     return cases
 
 
-def judge(cases: list[Case], policy: Policy, silent_tables: list[str]) -> list[Case]:
+def judge(cases: list[Case], policy: Policy, silent: list[str], controls: list[Answer]) -> list[Case]:
     """All cases in the order of the policy, each with its verdict. One that is missing is there without observations."""
     observed = {case.id: case for case in cases}
     complete = [observed.pop(case.id, case) for case in expected_cases(policy)] + [case for case in observed.values() if case.kind == "screen"]
-    context = _context(complete, tuple(silent_tables))
-    in_order = Context(context.worked, context.reached, context.silent_tables, in_order=True)
+    context = _context(complete, policy, silent, controls)
     for case in complete:
-        judge_case(case, policy, in_order if case.kind == "matrix" else context)
+        # Every row of the table starts on the same data, so a record that is reached later was there. In a scenario it may
+        # have been deleted in between, and only what happens in the same scenario counts.
+        ours = context if case.kind == "matrix" else replace(context, reached=_reached([case]))
+        judge_case(case, policy, ours)
     return complete
 
 
-def _context(cases: list[Case], silent_tables: tuple[str, ...]) -> Context:
-    answers = [answer for case in cases for step in case.steps for answer in step.answers]
-    worked = frozenset(answer.who for answer in answers if answer.who is not None and answer.outcome is Outcome.ALLOWED)
-    reached: dict[str, float] = {}
-    for answer in answers:
+def _answers(cases: list[Case]) -> list[Answer]:
+    steps = [step for case in cases for step in case.steps]
+    return [answer for step in steps for answer in (*step.answers, *([step.witness] if step.witness else []))]
+
+
+def _reached(cases: list[Case]) -> dict[str, float]:
+    reached: defaultdict[str, float] = defaultdict(lambda: -1)
+    for answer in _answers(cases):
         if answer.outcome in (Outcome.ALLOWED, Outcome.CONFLICT):
-            reached[answer.target] = max(answer.started, reached.get(answer.target, 0))
-    return Context(worked, reached, silent_tables)
+            reached[answer.target] = max(answer.started, reached[answer.target])
+    return dict(reached)
+
+
+def _context(cases: list[Case], policy: Policy, silent: list[str], controls: list[Answer]) -> Context:
+    answers = _answers(cases) + controls
+    # Somebody without a session was turned away here, so whoever gets through has one.
+    closed = {answer.do for answer in answers if answer.who is None and answer.outcome not in (None, Outcome.ALLOWED)}
+    signed_in: defaultdict[str, list[float]] = defaultdict(list)
+    for answer in answers:
+        if answer.outcome is Outcome.ALLOWED and answer.who and answer.do in closed and not policy.operations[answer.do].ends_session:
+            signed_in[answer.who].append(answer.started)
+    return Context(dict(signed_in), _reached([case for case in cases if case.kind == "matrix"]), tuple(silent))
 
 
 def open_run(text: str) -> Run:
     """A saved run. The verdicts in the file are not believed: they are worked out again from the observations."""
     run = Run.model_validate_json(text)
-    run.cases = judge(run.cases, run.policy, run.silent_tables)
+    run.cases = judge(run.cases, run.policy, run.silent, run.controls_sent)
     run.controls = try_the_judge(run)
     return run
 
@@ -190,7 +208,7 @@ def try_the_judge(run: Run) -> Controls:
     one more row changed in a company that has nothing to do with it. Both must fail. The app is not run again.
     """
     controls = Controls()
-    context = _context(run.cases, tuple(run.silent_tables))
+    context = _context(run.cases, run.policy, run.silent, run.controls_sent)
     for case in run.cases:
         for step in case.steps:
             if step.verdict is not Verdict.PASS or not step.answers:

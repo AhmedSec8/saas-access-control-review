@@ -26,8 +26,8 @@ def refused(**more: Any) -> StepResult:
     return step(**{"expected": Outcome.REFUSED, "answers": [answer(Outcome.REFUSED)], **more})
 
 
-# Omar was signed in, and somebody reached the order after him.
-GOOD = Context(frozenset({"omar"}), {"cedar.sent": 2})
+# Omar got something done before and after, and somebody reached the order after him.
+GOOD = Context({"omar": [0.5, 2]}, {"cedar.sent": 2})
 
 
 def codes(result: StepResult, context: Context = GOOD) -> tuple[str, list[str]]:
@@ -94,14 +94,29 @@ def test_missing_evidence_is_never_a_pass(result: StepResult, problem: str) -> N
 @pytest.mark.parametrize(
     ("context", "problem"),
     [
-        (Context(frozenset(), {"cedar.sent": 2}), "never_worked"),  # perhaps he was never signed in
-        (Context(frozenset({"omar"}), {}), "never_reached"),  # perhaps the order was not there
-        (Context(frozenset({"omar"}), {"cedar.sent": 0.5}, in_order=True), "never_reached"),  # perhaps not any more
-        (Context(frozenset({"omar"}), {"cedar.sent": 2}, ("refunds",)), "silent_tables"),  # perhaps the login sees no refunds
+        (Context({}, {"cedar.sent": 2}), "never_worked"),  # perhaps he was never signed in
+        (Context({"omar": [0.5]}, {"cedar.sent": 2}), "never_worked"),  # perhaps not any more
+        (Context({"omar": [2]}, {}), "never_reached"),  # perhaps the order was not there
+        (Context({"omar": [2]}, {"cedar.sent": 0.5}), "never_reached"),  # perhaps not any more
+        (Context({"omar": [2]}, {"cedar.sent": 2}, ("refunds",)), "silent"),  # perhaps the login sees no refunds
     ],
 )
 def test_a_refusal_proves_nothing_by_itself(context: Context, problem: str) -> None:
     assert codes(refused(), context) == ("INCONCLUSIVE", [problem])
+
+
+def test_a_record_was_there_if_the_store_or_a_witness_says_so() -> None:
+    nobody_later = Context({"omar": [2]}, {})
+    assert codes(refused(answers=[answer(Outcome.REFUSED, present=True)]), nobody_later) == ("PASS", [])
+    assert codes(refused(witness=answer(who="layla")), nobody_later) == ("PASS", [])
+    assert codes(refused(witness=answer(Outcome.HIDDEN, who="layla")), nobody_later)[0] == "INCONCLUSIVE"
+    assert codes(refused(witness=answer(who="layla", target="palm.sent")), nobody_later)[0] == "INCONCLUSIVE"
+
+
+def test_an_ended_session_must_have_been_good_before() -> None:
+    ended = step(expected=Outcome.SIGNED_OUT, answers=[answer(Outcome.SIGNED_OUT)])
+    assert codes(ended) == ("PASS", [])
+    assert codes(ended, Context({"omar": [2]}, {}))[0] == "INCONCLUSIVE"
 
 
 def test_a_proven_problem_outweighs_missing_evidence() -> None:
@@ -195,6 +210,15 @@ def test_money_paid_twice_is_not_called_a_breach(run: Run) -> None:
     again = open_run(changed.text())
     assert access_verdict(again) is Verdict.PASS
     assert work_verdict(again) is Verdict.FAIL
+
+
+def test_a_breach_in_the_middle_of_work_reaches_the_first_headline(run: Run) -> None:
+    changed = run.model_copy(deep=True)
+    case = next(case for case in changed.cases if case.id == "refund-twice")
+    case.steps[0].changes = {**(case.steps[0].changes or {}), "palm": {"orders": 1}}
+    page = render(open_run(changed.text()), ("en",))
+    assert "Something succeeded that should have been refused, or data reached somebody" in page
+    assert "Nothing outside a person’s permissions was carried out" not in page
 
 
 def test_nothing_is_dismissed_without_its_evidence(run: Run) -> None:
