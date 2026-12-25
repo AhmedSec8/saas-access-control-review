@@ -50,7 +50,14 @@ packages = ["src/access_review", "src/orders_desk"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
-filterwarnings = ["error", "ignore:XDG_RUNTIME_DIR is not set"]
+filterwarnings = [
+    "error",
+    "ignore:XDG_RUNTIME_DIR is not set",
+    # What other packages will change one day is told, and does not stop the tests. In our own code it does.
+    "default::DeprecationWarning",
+    "error::DeprecationWarning:access_review",
+    "error::DeprecationWarning:orders_desk",
+]
 
 [tool.ruff]
 line-length = 150

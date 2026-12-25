@@ -6,6 +6,7 @@ import atexit
 import hashlib
 import logging
 import os
+import secrets
 import shutil
 import socket
 import tempfile
@@ -25,7 +26,29 @@ from orders_desk.demo import COMPANIES, PEOPLE, DemoData
 ONLY_THERE = {"cedar": "omar", "palm": "rami"}
 
 
-def bundled_postgres(folder: Path) -> Any:
+def new_folder() -> Path:
+    """Only for this user, and with a short path: the name of a socket may only have about 100 characters."""
+    if os.name == "posix":
+        return Path(tempfile.mkdtemp(prefix="orders-desk-"))
+    # On Windows PostgreSQL gives up its administrator rights first, and then cannot enter a folder that mkdtemp has locked.
+    # The temporary folder belongs to the user alone there.
+    folder = Path(tempfile.gettempdir()) / f"orders-desk-{secrets.token_hex(4)}"
+    folder.mkdir()
+    return folder
+
+
+class LastWords(logging.Handler):
+    """What a PostgreSQL program said before it gave up. The package only passes it on to its log."""
+
+    def __init__(self, told: list[str]) -> None:
+        super().__init__(logging.ERROR)
+        self._told = told
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self._told += [line for line in record.getMessage().splitlines() if ": error:" in line or "FATAL:" in line]
+
+
+def bundled_postgres(folder: Path, told: list[str]) -> Any:
     """
     The PostgreSQL that comes along, with everything it needs in [folder].
 
@@ -42,7 +65,9 @@ def bundled_postgres(folder: Path) -> Any:
             del os.environ["XDG_RUNTIME_DIR"]
         else:
             os.environ["XDG_RUNTIME_DIR"] = before
-    logging.getLogger("pixeltable_pgserver").setLevel(logging.CRITICAL)
+    log = logging.getLogger("pixeltable_pgserver")
+    log.propagate = False
+    log.handlers = [LastWords(told)]
     data = folder / "data"
     data.mkdir()
     server = PostgresServer(data.resolve(), cleanup_mode="stop")
@@ -137,14 +162,15 @@ class OrdersDesk:
     # --- Starting and stopping ----------------------------------------------------------------------------------------
 
     def _start_postgres(self) -> str:
-        # A short path: the name of a socket may only have about 100 characters.
-        self._folder = Path(tempfile.mkdtemp(prefix="orders-desk-"))
+        self._folder = new_folder()
+        told: list[str] = []
         try:
-            self._postgres = bundled_postgres(self._folder)
+            self._postgres = bundled_postgres(self._folder, told)
             self._postgres.start()
         except Exception as problem:
+            reason = told[-1] if told else f"{type(problem).__name__}: {problem}"
             raise LabError(
-                f"The PostgreSQL that comes along did not start in {self._folder.parent} ({type(problem).__name__}: {problem}).\n"
+                f"The PostgreSQL that comes along did not start in {self._folder}\n{reason}\n"
                 "If this computer has another one, give the lab an empty database: --database-url postgresql://..."
             ) from problem
         return str(self._postgres.get_uri())
