@@ -41,7 +41,7 @@ To use the app yourself, in Arabic or English:
 access-review demo --open
 ```
 
-A report from a real run is in [`docs/sample-report.html`](docs/sample-report.html). Download it and open it in a browser.
+[A report from a real run](https://ahmedsec8.github.io/reports/saas-orders.html#en) opens in your browser. The same file is in [`docs/sample-report.html`](docs/sample-report.html).
 
 ## On an app that somebody else wrote
 
@@ -54,7 +54,7 @@ A review that only ever looks at its own app proves little. So it also runs on [
 | Whoever registers can make themselves an administrator | **found** | passed |
 | One address shows all users with their passwords | **found** | **found**, it is still there |
 
-These are the four mistakes about permissions in VAmPI's own list. The review also found one that is not in it: a change of somebody else's e-mail address is answered with success and changes one's own. [The policy, all results and how to repeat it](examples/vampi). The same run is part of the tests on every push.
+These are the four mistakes about permissions in VAmPI's own list. The review also found one that is not in it: a change of somebody else's e-mail address is answered with success and changes one's own. [Open the report](https://ahmedsec8.github.io/reports/saas-vampi.html#en), or see [the policy, all results and how to repeat it](examples/vampi). The same run is part of the tests on every push.
 
 ## What it checks
 

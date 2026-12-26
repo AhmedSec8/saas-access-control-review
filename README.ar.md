@@ -55,7 +55,7 @@ access-review demo --open
 
 <div dir="rtl">
 
-في [<code dir="ltr">docs/sample-report.html</code>](docs/sample-report.html) تقرير من تشغيل حقيقي. نزّله وافتحه في المتصفح.
+[تقرير من تشغيل حقيقي](https://ahmedsec8.github.io/reports/saas-orders.html#ar) يُفتح في المتصفح مباشرة. والملف نفسه في [<code dir="ltr">docs/sample-report.html</code>](docs/sample-report.html).
 
 ## على تطبيق كتبه شخص آخر
 
