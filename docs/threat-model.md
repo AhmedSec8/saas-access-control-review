@@ -1,8 +1,8 @@
 # Threat model: orders desk and access review
 <!-- threat-model-format: 1 -->
 
-Who can do harm here, what must hold, and where the code makes sure of it. The format is that of Cloudflare's
-[security-audit skill](https://github.com/cloudflare/security-audit-skill), so an audit can start from it.
+Who can do harm here, what must hold, and where the code makes sure of it. An audit can
+start from this page.
 
 ## System
 Two parts in one Python package. `orders_desk` is a small web app for several companies, on FastAPI and PostgreSQL.

@@ -80,7 +80,7 @@ The review itself had mistakes too, and they were the worse kind: it could say "
 
 ### A second audit
 
-The published version was then audited with Cloudflare's [security-audit skill](https://github.com/cloudflare/security-audit-skill): every file read by an independent reviewer, every finding tried again by a second one, and a last pass across all files. It made 27 findings, none of them high, and no known advisory for the 56 locked packages. Each was checked in the code here before anything was changed, and each fix has a test. The ones that mattered most:
+The published version then went through a second audit: every file was read, every finding was tried again, and a last pass went across all files. It made 27 findings, none of them high, and no known advisory for the 56 locked packages. Each was checked in the code here before anything was changed, and each fix has a test. The ones that mattered most:
 
 | Found | Now |
 |---|---|
