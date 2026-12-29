@@ -139,6 +139,15 @@ def fill(template: Any, values: Mapping[str, Any]) -> Any:
     return one(whole.group(1)) if whole else PLACE.sub(lambda match: str(one(match.group(1))), template)
 
 
+def _fields(body: Mapping[str, Any]) -> dict[str, Any]:
+    """What a form can say: texts. A box that is not ticked is left out, as browsers do."""
+    ticked = {name: "on" if value is True else value for name, value in body.items() if value is not None and value is not False}
+    return {
+        name: value if isinstance(value, str) else [str(one) for one in value] if isinstance(value, list) else str(value)
+        for name, value in ticked.items()
+    }
+
+
 class Connector:
     def __init__(self, policy: Policy, base_url: str, objects: Objects, people: Mapping[str, Mapping[str, str]]) -> None:
         self.policy = policy
@@ -178,7 +187,8 @@ class Connector:
         if self.policy.sign_in is not None and values:
             request = self.policy.sign_in
             answer = self._request(client, request, values)
-            if not answer.is_success:
+            # Many pages lead on to another one after signing in. If it did not work after all, nobody's refusals will count.
+            if not (answer.is_success or answer.has_redirect_location):
                 client.close()
                 raise PolicyError(f"{person.name} cannot sign in: HTTP {answer.status_code}")
             if request.token:
@@ -212,17 +222,36 @@ class Connector:
                 answer = self._request(self.client(self.policy.reset.who), self.policy.reset, {})
                 if answer.status_code < 500:
                     break
-            if not answer.is_success:
+            if not (answer.is_success or answer.has_redirect_location):
                 raise PolicyError(f"The app could not be reset: HTTP {answer.status_code}")
 
     # --- Requests -----------------------------------------------------------------------------------------------------
 
     def _request(self, client: httpx.Client, request: Request, values: Mapping[str, Any]) -> httpx.Response:
+        body = fill(request.body, values)
+        content: dict[str, Any] = {"data": _fields(body)} if request.form and body is not None else {"json": body}
+        headers = self._csrf(client) if request.method != "GET" else {}
+        return self._send(client, client.build_request(request.method, fill(request.path, values), headers=headers, **content), request.path)
+
+    def _csrf(self, client: httpx.Client) -> dict[str, str]:
+        """The token as the page would send it: from the cookie as it is now, because an app may change it when somebody signs in."""
+        csrf = self.policy.csrf
+        if csrf is None:
+            return {}
+        if csrf.cookie not in {cookie.name for cookie in client.cookies.jar}:
+            self._send(client, client.build_request("GET", csrf.path), csrf.path)
+        given = [cookie.value or "" for cookie in client.cookies.jar if cookie.name == csrf.cookie]
+        if not given:
+            raise PolicyError(f'csrf: {csrf.path} gives no cookie "{csrf.cookie}"')
+        own = httpx.URL(self.base_url)
+        origin = f"{own.scheme}://{own.netloc.decode()}"
+        return {csrf.header: unquote(given[-1]), "Origin": origin, "Referer": f"{origin}/"}
+
+    def _send(self, client: httpx.Client, prepared: httpx.Request, path: str) -> httpx.Response:
         """The only place from which anything is sent."""
-        prepared = client.build_request(request.method, fill(request.path, values), json=fill(request.body, values))
         allowed = httpx.URL(self.base_url)
         if (prepared.url.scheme, prepared.url.host, prepared.url.port) != (allowed.scheme, allowed.host, allowed.port):
-            raise PolicyError(f"A request would have left {self.base_url}. Look at the values that are put into {request.path}")
+            raise PolicyError(f"A request would have left {self.base_url}. Look at the values that are put into {path}")
         deadline = time.monotonic() + ANSWER_SECONDS
         return _read(client.send(prepared, stream=True), deadline)
 
@@ -254,7 +283,7 @@ class Connector:
         if session is not None:
             client.cookies = session  # as somebody would who has kept a copy
         answer.status = response.status_code
-        answer.outcome = self.policy.outcome_of(response.status_code, response.text)
+        answer.outcome = self.policy.outcome_of(response.status_code, f"{response.text}\n{response.headers.get('location', '')}")
         answer.marks = sorted(name for mark, name in self.objects.marks.items() if contains(response, mark))
         answer.code = code_of(response)
         places = PLACE.findall(request.path) + self.objects.named_in_body(request, values)

@@ -20,7 +20,7 @@ Then copy [`policy.yaml`](../examples/notes-app/policy.yaml) and change it part 
 
 ## The parts
 
-**`outcomes`** says what your app's status codes mean. If it answers 403 where another would answer 404, write `hidden: [403]` and choose another code for `refused`, or change the expectations. One code cannot have two meanings, unless the text of the answer tells which one it is: `refused: [403, {status: 401, text: Only admins}]` leaves every other 401 to `signed_out`. A code that is not listed is reported as "no answer that could be judged", never as passed.
+**`outcomes`** says what your app's status codes mean. If it answers 403 where another would answer 404, write `hidden: [403]` and choose another code for `refused`, or change the expectations. One code cannot have two meanings, unless the text of the answer tells which one it is: `refused: [403, {status: 401, text: Only admins}]` leaves every other 401 to `signed_out`. The text is also looked for in the address that a redirect leads to, for apps that send everybody without a session to a login page: `signed_out: [{status: 302, text: /login}]`. A code that is not listed is reported as "no answer that could be judged", never as passed.
 
 | | |
 |---|---|
@@ -53,6 +53,23 @@ people:
 
 `${NAME}` is read from the environment, and an empty value counts as a missing one. What people sign in with is never written to the results.
 
+**A login page instead of an API** sends a form. Add `form: true` to the sign-in, and to each operation that sends one:
+
+```yaml
+sign_in: {method: POST, path: /login/, form: true, body: {username: "{email}", password: "{password}"}}
+```
+
+FastAPI's usual sign-in is a form as well, with `token: access_token`. If the app answers with a redirect, right or wrong, the review goes on. A wrong password shows all the same: nothing succeeds for that person, so nothing counts as proof.
+
+**`csrf`** is for apps that give a token in a cookie and want it back in a header with every change. Without it they refuse everybody, whatever their permissions are:
+
+```yaml
+csrf: {cookie: csrftoken, header: X-CSRFToken, path: /login/}     # Django; path is a page that gives the cookie
+csrf: {cookie: XSRF-TOKEN, header: X-XSRF-TOKEN, path: /login}    # Laravel
+```
+
+An app that writes the token only into its pages, as Rails does, needs the cookie of a browser and a test setting without that protection.
+
 If your app has a sign-in that a simple request cannot do, sign in with a browser and give the cookie: `headers: {Cookie: "session=${ANA_SESSION}"}`.
 
 Everybody needs at least one thing somewhere in the policy that they are permitted to read and that needs a session. Otherwise their refusals prove nothing, because they may not have been signed in at all, and are reported as inconclusive.
@@ -67,7 +84,7 @@ steps:
   - {as: eva, do: read, on: blue.note, expect: allowed, note: {en: It is there}}
 ```
 
-**`operations`** are the requests. `{id}` and the like are filled in from the object, `{text}` is a new text each time and `{key}` a new identifier. `shows` lists the objects whose mark a successful answer must contain, so that an empty list does not count as success. `ends_session: true` belongs to signing out: the old session is then used once more on purpose.
+**`operations`** are the requests, sent as JSON or, with `form: true`, as a web form. `{id}` and the like are filled in from the object, `{text}` is a new text each time and `{key}` a new identifier. `shows` lists the objects whose mark a successful answer must contain, so that an empty list does not count as success. `ends_session: true` belongs to signing out: the old session is then used once more on purpose.
 
 Whenever the app answers "not found", the review sends the same request a few more times, in turn with an identifier that does not exist, to see whether the answers differ. For a request that changes something this means more attempts.
 

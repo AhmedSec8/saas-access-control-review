@@ -91,7 +91,7 @@ rows:
 access-review run --policy my-app.yaml
 ```
 
-The app can be written in anything that speaks HTTP. If it stores its data in PostgreSQL or SQLite, the review can also see what a request really changed. [`examples/notes-app`](examples/notes-app) is a small complete example, [`examples/vampi`](examples/vampi) a larger one, and [docs/OWN-APP.md](docs/OWN-APP.md) explains every part of the file.
+The app can be written in anything that speaks HTTP: a JSON API, or pages with forms, a login page and a CSRF token as in Django. If it stores its data in PostgreSQL or SQLite, the review can also see what a request really changed. [`examples/notes-app`](examples/notes-app) is a small complete example, [`examples/vampi`](examples/vampi) a larger one, and [docs/OWN-APP.md](docs/OWN-APP.md) explains every part of the file.
 
 A policy can name an app on your own computer. For any other address it must say who allowed the review.
 

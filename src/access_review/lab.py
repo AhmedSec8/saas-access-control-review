@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+import locale
 import logging
 import os
 import secrets
@@ -12,7 +13,8 @@ import socket
 import tempfile
 import threading
 import time
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -40,6 +42,31 @@ def new_folder() -> Path:
     folder = Path(tempfile.gettempdir()) / f"orders-desk-{secrets.token_hex(4)}"
     folder.mkdir()
     return folder
+
+
+@contextmanager
+def known_language() -> Iterator[None]:
+    """
+    PostgreSQL does not start if the environment names a language that this computer does not have. That is common on
+    servers, in containers and after signing in from another computer. Then it gets the one that is always there.
+    """
+    before = locale.setlocale(locale.LC_ALL)
+    try:
+        locale.setlocale(locale.LC_ALL, "")
+    except locale.Error:
+        had = os.environ.get("LC_ALL")
+        os.environ["LC_ALL"] = "C"
+        try:
+            yield
+        finally:
+            if had is None:
+                del os.environ["LC_ALL"]
+            else:
+                os.environ["LC_ALL"] = had
+        return
+    finally:
+        locale.setlocale(locale.LC_ALL, before)
+    yield
 
 
 class LastWords(logging.Handler):
@@ -192,7 +219,8 @@ class OrdersDesk:
         told: list[str] = []
         try:
             self._postgres = bundled_postgres(self._folder, told)
-            self._postgres.start()
+            with known_language():
+                self._postgres.start()
         except Exception as problem:
             reason = told[-1] if told else f"{type(problem).__name__}: {problem}"
             raise LabError(

@@ -109,7 +109,7 @@ access-review run --policy my-app.yaml
 
 <div dir="rtl">
 
-يعمل مع أي تطبيق يستقبل طلبات HTTP، مهما كانت لغته. وإذا كان يحفظ بياناته في PostgreSQL أو SQLite، تستطيع المراجعة أن ترى ما تغيّر فعلًا بعد كل طلب. في [<code dir="ltr">examples/notes-app</code>](examples/notes-app) مثال صغير كامل، وفي [<code dir="ltr">examples/vampi</code>](examples/vampi/README.ar.md) مثال أكبر، وفي [<code dir="ltr">docs/OWN-APP.md</code>](docs/OWN-APP.md) شرح كل جزء من الملف (بالإنجليزية).
+يعمل مع أي تطبيق يستقبل طلبات HTTP، مهما كانت لغته: واجهة JSON، أو صفحات فيها نماذج وصفحة دخول ورمز CSRF كما في Django. وإذا كان يحفظ بياناته في PostgreSQL أو SQLite، تستطيع المراجعة أن ترى ما تغيّر فعلًا بعد كل طلب. في [<code dir="ltr">examples/notes-app</code>](examples/notes-app) مثال صغير كامل، وفي [<code dir="ltr">examples/vampi</code>](examples/vampi/README.ar.md) مثال أكبر، وفي [<code dir="ltr">docs/OWN-APP.md</code>](docs/OWN-APP.md) شرح كل جزء من الملف (بالإنجليزية).
 
 لا يقبل البرنامج افتراضيًا إلا تطبيقًا يعمل على حاسوبك. ولمراجعة أي عنوان آخر، يجب أن يذكر الملف من وافق على المراجعة.
 

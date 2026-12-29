@@ -72,6 +72,8 @@ class Request(Part):
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
     path: str
     body: dict[str, Any] | None = None
+    form: bool = False
+    """Sends the body as a web form does, and not as JSON."""
 
     @field_validator("path")
     @classmethod
@@ -80,6 +82,23 @@ class Request(Part):
         if not path.startswith("/") or path.startswith("//") or "\\" in path:
             raise ValueError('a path starts with one "/", such as /notes/{id}')
         return path
+
+
+class Csrf(Part):
+    """
+    The token that an app gives in a cookie and wants back in a header, such as Django and Laravel. Without it they
+    refuse every change, no matter who asks, and that would look like a refusal for lack of permission.
+    """
+
+    cookie: Annotated[str, Field(min_length=1)]
+    header: Annotated[str, Field(min_length=1)]
+    path: str = "/"
+    """A page that hands out the cookie."""
+
+    @field_validator("path")
+    @classmethod
+    def on_the_app(cls, path: str) -> str:
+        return Request.on_the_app(path)
 
 
 class SignIn(Request):
@@ -93,7 +112,7 @@ class Reset(Request):
 
 
 class Reply(Part):
-    """A status code that means something of its own when the answer also contains this text."""
+    """A status code that means something of its own when the answer, or the address it leads on to, also contains this text."""
 
     status: int
     text: Annotated[str, Field(min_length=1)]
@@ -283,6 +302,7 @@ class Policy(Part):
     """Who allowed this review, for what and until when. Needed for anything that is not on this computer."""
     outcomes: dict[Outcome, list[int | Reply]]
     sign_in: SignIn | None = None
+    csrf: Csrf | None = None
     reset: Reset | None = None
     people: dict[str, Person]
     objects: dict[str, dict[str, Any]] = {}
