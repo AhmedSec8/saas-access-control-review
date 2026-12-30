@@ -96,3 +96,26 @@ jobs:
       - run: uv run pytest tests/test_vampi.py
         env:
           VAMPI_SOURCE: ${{ github.workspace }}/vampi
+
+  real-app:
+    name: On Gitea
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      # Gitea with PostgreSQL inside this job, with invented people. The second command changes its settings one at a time and
+      # ends with an error if the review does not notice.
+      - run: |
+          python3 examples/gitea/prepare.py
+          . examples/gitea/review.env
+          uv run access-review run --policy examples/gitea/policy.yaml --output gitea-report
+          uv run python examples/gitea/changes.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gitea-report
+          path: gitea-report/

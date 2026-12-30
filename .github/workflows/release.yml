@@ -25,7 +25,7 @@ jobs:
           name="saas-access-control-review-$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
           git archive --format=zip --prefix="$name/" --output="release/$name.zip" HEAD
           uv build --wheel --out-dir release
-          cp docs/sample-report.html docs/vampi-report.html release/
+          cp docs/sample-report.html docs/gitea-report.html docs/vampi-report.html release/
           (cd release && sha256sum -- * > SHA256SUMS.txt)
       # What people will download, and not the folder it was made from.
       - name: Try the source code

@@ -30,7 +30,7 @@ class Objects:
     """The records the policy talks about, by the names it gives them, such as cedar.sent."""
 
     def __init__(self, objects: Mapping[str, Mapping[str, Any]], people: Mapping[str, str]) -> None:
-        self._objects = {name: dict(values) for name, values in objects.items()}
+        self._objects = {name: {key: _given(name, value) for key, value in values.items()} for name, values in objects.items()}
         self._people = dict(people)
         self.marks: dict[str, str] = {}
         for name, values in self._objects.items():
@@ -54,18 +54,39 @@ class Objects:
             found[name.replace(".", "_")] = str(values.get("id") or values["company"])
         return found
 
-    def target(self, request: Request, values: Mapping[str, Any]) -> str:
+    def target(self, request: Request, values: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> str:
         """
         What a request asks for, by the name in the policy or by its identifier: the last thing its path names. If that is
-        no record, it is the record that its body names.
+        no record, it is the record that its body names. An identifier made up for a new record names nothing that could be
+        there, so what counts is the place it is put into.
         """
         records = {str(own["id"]) for own in self._objects.values() if "id" in own}
-        named = [str(values[place]) for place in PLACE.findall(request.path)]
+        places = [place for place in PLACE.findall(request.path) if place not in MADE_UP]
+        named = [str(values[place]) for place in places]
         inside = [str(values[place]) for place in self.named_in_body(request, values)]
         if not named and not inside:
             return request.path
         asked = named[-1] if named and (named[-1] in records or not inside) else inside[-1]
-        return next((name for name, own in self._objects.items() if str(own.get("id", own.get("company"))) == asked), asked)
+        same = [name for name, own in self._objects.items() if str(own.get("id", own.get("company"))) == asked]
+        if len(same) < 2:
+            return same[0] if same else asked
+        return self._one_of(same, places, values, extra or {}) or asked
+
+    def _one_of(self, names: list[str], places: list[str], values: Mapping[str, Any], extra: Mapping[str, Any]) -> str | None:
+        """
+        Which of several records with the same number is meant, as with issue 1 of two projects: the one that fits what
+        else the request names. What a step puts in on purpose counts more, since that is the record it is after. None if
+        two fit equally well: evidence for one must not be taken for the other.
+        """
+
+        def fits(name: str) -> tuple[int, int]:
+            own = self._objects[name]
+            agree = [place for place in places if place in own and str(own[place]) == str(values[place])]
+            return sum(place in extra for place in agree), len(agree)
+
+        best = max(map(fits, names))
+        found = [name for name in names if fits(name) == best]
+        return found[0] if len(found) == 1 else None
 
     def named_in_body(self, request: Request, values: Mapping[str, Any]) -> list[str]:
         """The places of the body that hold the identifier of a record."""
@@ -77,10 +98,10 @@ class Objects:
         own = self._objects.get(target, {})
         return (str(own["company"]) if "company" in own else None), own.get("table")
 
-    def identifier(self, target: str) -> str:
-        """The other way round."""
+    def row(self, target: str) -> str:
+        """The key of its row in the store: its identifier, unless the policy says that the app keeps it under another one."""
         own = self._objects.get(target, {})
-        return str(own.get("id", own.get("company", target)))
+        return str(own.get("row", own.get("id", own.get("company", target))))
 
     def check(self, operation: Operation, name: str, extra: Mapping[str, Any]) -> None:
         """Whether this request can be made at all. Raises what is missing."""
@@ -105,6 +126,14 @@ class Objects:
         if key not in names:
             raise PolicyError(f'"{value}" is neither a person with an "id" nor an object')
         return names[key]
+
+
+def _given(name: str, value: Any) -> Any:
+    """${NAME} in an object, for identifiers that are only known once the test data has been made."""
+    try:
+        return from_environment(value) if isinstance(value, str) else value
+    except PolicyError as problem:
+        raise PolicyError(f"objects.{name}: {problem}") from None
 
 
 def shown_object(shown: str, on: str) -> str:
@@ -264,7 +293,7 @@ class Connector:
             who=who,
             do=do,
             on=on,
-            target=self.objects.target(request, values),
+            target=self.objects.target(request, values, extra),
             session=self._sessions.get(who, 1),
             method=request.method,
             path=fill(request.path, values),
@@ -308,7 +337,8 @@ class Connector:
         try:
             for turn in range(ROUNDS):
                 for identifier, answers in ((like(hidden), unknown), (hidden, known)):
-                    answers.append(_pieces(self._request(client, request, {**values, place: identifier}), identifier))
+                    # Both are left out of both: a short one such as 1 also stands in addresses and dates of an answer.
+                    answers.append(_pieces(self._request(client, request, {**values, place: identifier}), {identifier, hidden}))
                 if turn > 0 and not _always_different(unknown, known):
                     return None if _never_the_same_length(unknown) else True
         except httpx.HTTPError:
@@ -429,11 +459,13 @@ def _inside(answer: httpx.Response, path: str) -> Any:
     return found
 
 
-def _pieces(response: httpx.Response, identifier: str) -> dict[str, str]:
-    """Status, every header and every word of the text by its place, without the identifier: an answer may repeat it."""
+def _pieces(response: httpx.Response, identifiers: set[str]) -> dict[str, str]:
+    """Status, every header and every word of the text by its place, without the identifiers: an answer may repeat them."""
+    either = "|".join(re.escape(identifier) for identifier in sorted(identifiers, key=len, reverse=True))
 
     def without(text: str) -> str:
-        return re.sub(rf"(?<!\w){re.escape(identifier)}(?!\w)", "?", text)
+        # "@@" and no sign that ends a word: a random word with a 2 between two dashes would otherwise become three.
+        return re.sub(rf"(?<!\w)(?:{either})(?!\w)", "@@", text)
 
     headers = {f"header {name}": without(value) for name, value in response.headers.items() if name != "content-length"}
     words = re.findall(r"[\w.:+/=@-]+|[^\s\w]", without(response.text))

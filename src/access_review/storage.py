@@ -198,7 +198,7 @@ def home(picture: Picture, objects: Objects, target: str) -> str | None:
     with this key and the policy does not say which one is meant: another record's row must not be taken for it.
     """
     company, named = objects.where(target)
-    identifier = objects.identifier(target)
+    identifier = objects.row(target)
     tables = [table for table, rows in picture.items() if identifier in rows and rows[identifier][0] in (company, None) and named in (None, table)]
     return tables[0] if len(tables) == 1 else None
 
@@ -209,7 +209,7 @@ def was_hit(before: Picture, after: Picture, objects: Objects, answer: Answer, e
     table = home(before, objects, answer.target)
     if table is None or not expected.get(company, {}).get(table):
         return None
-    identifier = objects.identifier(answer.target)
+    identifier = objects.row(answer.target)
     return before[table].get(identifier) != after.get(table, {}).get(identifier)
 
 

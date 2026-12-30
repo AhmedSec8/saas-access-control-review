@@ -74,7 +74,9 @@ If your app has a sign-in that a simple request cannot do, sign in with a browse
 
 Everybody needs at least one thing somewhere in the policy that they are permitted to read and that needs a session. Otherwise their refusals prove nothing, because they may not have been signed in at all, and are reported as inconclusive.
 
-**`objects`** are the records the requests are about, named `company.something`. `company` is the company's identifier in your app, `id` the record's. `mark` is a text that only this record contains; it is searched for in every answer. `table` names the table of the `storage` that holds the record, if two of them could have a row with the same key. Other values can be used in requests by their name.
+**`objects`** are the records the requests are about, named `company.something`. `company` is the company's identifier in your app, `id` the record's. `mark` is a text that only this record contains; it is searched for in every answer. `table` names the table of the `storage` that holds the record, if two of them could have a row with the same key. `row` is the key of its row there, if that is not the `id`, as with an issue that is number 1 of its project. Other values can be used in requests by their name.
+
+An identifier that is only known once the test data has been made can come from the environment: `red.note: {company: red, id: "${RED_NOTE}"}`.
 
 A step or row says `on: red.note` for a record and leaves `on` out, or names the company alone, for requests such as listing and creating. To ask for a record of another company under your own address, replace its identifier. Somebody has to be permitted to open that record somewhere in the policy, to show that it is there:
 
@@ -106,7 +108,7 @@ If somebody loses a company on the way, say so at that step: `leaves: {nour: ced
 
 A scenario with `about: work` asks whether permitted work comes out right, and counts for the second question of the report instead of the first.
 
-**`reset`** is a request that puts your test data back. It is sent before every check, without a session or as somebody: `reset: {as: ana, method: POST, path: /test/reset}`. Without it, checks run on what the ones before left behind. If there is a `storage`, the review looks whether the data is really back.
+**`reset`** is a request that puts your test data back. It is sent before every check, without a session or as somebody: `reset: {as: ana, method: POST, path: /test/reset}`. If there is a `storage`, the review looks whether the data is really back. Without a `reset`, checks run on what the ones before left behind, and each one compares with what it found. Then let the last steps of a scenario put things back, as [the one for Gitea](../examples/gitea/policy.yaml) does, so that the review can run again.
 
 **`storage`** lets the review see what really changed, if your app uses PostgreSQL or an SQLite file. For PostgreSQL give it a login that can only read, and that row level security does not restrict. An SQLite file is named as `sqlite:///relative/path.db`, or with four slashes for a path from the root, and is opened for reading only. Each query returns three columns: a key that no other row has, the company, and the content. Rows that belong to no company, such as sessions, return `NULL` as the company.
 

@@ -78,6 +78,7 @@ matrix:
   operation: Operation
   help: Every line was checked for every person in each company. The small number is the server’s answer.
   fresh: The data was put back to its start before every check.
+  as_found: The data was not put back between the checks. Each one was compared with what it found.
   legend:
     allowed: "{codes}: carried out, and only the intended records changed."
     allowed_answers: "{codes}: carried out, going by the app’s answer."

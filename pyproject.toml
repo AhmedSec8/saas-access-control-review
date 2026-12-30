@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "saas-access-control-review"
-version = "0.3.0"
+version = "0.4.0"
 description = "Can one customer of a SaaS app reach another customer's data, or keep a right that was withdrawn? A repeatable access control review with a report in Arabic and English."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -73,6 +73,7 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 
 "src/access_review/*" = ["S101", "PT018"]  # assert only tells the type checker what is known already
 "src/access_review/findings.py" = ["RUF012"]  # pydantic copies the defaults
+"examples/gitea/*" = ["S310", "S603"]  # only the addresses and commands written there
 "src/orders_desk/api.py" = ["S608"]  # the only thing put into a query as text is a constant list of columns
 
 [tool.mypy]

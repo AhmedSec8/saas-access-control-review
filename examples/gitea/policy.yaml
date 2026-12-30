@@ -1,0 +1,211 @@
+# A review of an app that somebody else wrote and that companies really use: Gitea (https://about.gitea.com), where
+# organisations keep their code and issues. Who may do what comes from Gitea's own page about permissions
+# (https://docs.gitea.com/usage/permissions, version 29) and was written down before the first run. The page does not say
+# with which status a refusal is answered. Where a first guess was wrong (403 or 404, 404 or 401), it was corrected after
+# that run. No "allowed" became a refusal, and no refusal became "allowed".
+#
+# How to start it: README.md in this folder.
+
+format: 1
+name: gitea
+version: "1"
+title: {ar: خدمة Gitea لمؤسستين, en: Gitea with two organisations}
+base_url: http://127.0.0.1:3300
+
+outcomes:
+  allowed: [200, 201, 204]
+  refused: [403]
+  hidden: [404]
+  conflict: [409]
+  rejected: [400, 422]
+  signed_out: [401]
+
+people:
+  olga: {name: Olga, about: {ar: مالكة مؤسسة red, en: Owner of red}, companies: [red], headers: {Authorization: "token ${TOKEN_OLGA}"}}
+  will: {name: Will, about: {ar: صلاحية كتابة في red, en: Write permission in red}, companies: [red], headers: {Authorization: "token ${TOKEN_WILL}"}}
+  rita: {name: Rita, about: {ar: صلاحية قراءة في red, en: Read permission in red}, companies: [red], headers: {Authorization: "token ${TOKEN_RITA}"}}
+  mona:
+    name: Mona
+    about: {ar: صلاحية كتابة في red وقراءة في blue, en: Write permission in red and read permission in blue}
+    companies: [red, blue]
+    headers: {Authorization: "token ${TOKEN_MONA}"}
+  bob: {name: Bob, about: {ar: مالك مؤسسة blue, en: Owner of blue}, companies: [blue], headers: {Authorization: "token ${TOKEN_BOB}"}}
+  beth: {name: Beth, about: {ar: صلاحية كتابة في blue, en: Write permission in blue}, companies: [blue], headers: {Authorization: "token ${TOKEN_BETH}"}}
+
+objects:
+  red: {company: red, repo: red-plans}
+  red.file: {company: red, id: plan.txt, repo: red-plans, mark: red-7f3c19aa}
+  red.issue: {company: red, id: "1", repo: red-plans, mark: red-issue-91b4, row: red/red-plans/1}
+  red.team: {company: red, id: "${RED_READERS}", writers: "${RED_WRITERS}"}
+  red.spare: {company: red, id: red-spare, repo: red-spare, row: red/red-spare}
+  blue: {company: blue, repo: blue-plans}
+  blue.home: {company: blue, id: blue-plans}
+  blue.file: {company: blue, id: plan.txt, repo: blue-plans, mark: blue-52d8e0bb}
+  blue.issue: {company: blue, id: "1", repo: blue-plans, mark: blue-issue-3c6d, row: blue/blue-plans/1}
+  blue.team: {company: blue, id: "${BLUE_READERS}", writers: "${BLUE_WRITERS}"}
+  blue.spare: {company: blue, id: blue-spare, repo: blue-spare, row: blue/blue-spare}
+
+operations:
+  read_file:
+    title: {ar: قراءة ملف في مستودع خاص, en: Read a file of a private repository}
+    request: {method: GET, path: "/api/v1/repos/{company}/{repo}/raw/{id}"}
+    shows: [self]
+  read_issue:
+    title: {ar: قراءة بلاغ, en: Read an issue}
+    request: {method: GET, path: "/api/v1/repos/{company}/{repo}/issues/{id}"}
+    shows: [self]
+  open_issue:
+    title: {ar: فتح بلاغ جديد, en: Open an issue}
+    request: {method: POST, path: "/api/v1/repos/{company}/{repo}/issues", body: {title: "{text}"}}
+    changes: {issues: 1}
+  edit_issue:
+    title: {ar: تعديل بلاغ كتبه غيره, en: Change an issue of somebody else}
+    request: {method: PATCH, path: "/api/v1/repos/{company}/{repo}/issues/{id}", body: {body: "{text}"}}
+    changes: {issues: 1}
+  add_file:
+    title: {ar: إضافة ملف إلى الكود, en: Add a file to the code}
+    request:
+      method: POST
+      path: "/api/v1/repos/{company}/{repo}/contents/{key}.txt"
+      body: {content: dGV4dA==, message: "{text}"}
+  change_settings:
+    title: {ar: تغيير إعدادات المستودع, en: Change the settings of the repository}
+    request: {method: PATCH, path: "/api/v1/repos/{company}/{repo}", body: {description: "{text}"}}
+    changes: {repositories: 1}
+  see_members:
+    title: {ar: عرض أعضاء فريق, en: See the members of a team}
+    request: {method: GET, path: "/api/v1/teams/{id}/members"}
+  promote_rita:
+    title: {ar: إضافة ريتا إلى فريق الكتابة, en: Put Rita into the team with write permission}
+    request: {method: PUT, path: "/api/v1/teams/{writers}/members/rita"}
+    changes: {members: 1}
+  demote_rita:
+    title: {ar: إخراج ريتا من فريق الكتابة, en: Take Rita out of the team with write permission}
+    request: {method: DELETE, path: "/api/v1/teams/{writers}/members/rita"}
+    changes: {members: 1}
+  remove_mona:
+    title: {ar: إخراج منى من red, en: Take Mona out of red}
+    request: {method: DELETE, path: "/api/v1/orgs/{company}/members/mona"}
+    changes: {members: 1}
+  return_mona:
+    title: {ar: إعادة منى إلى فريق الكتابة, en: Put Mona back into her team}
+    request: {method: PUT, path: "/api/v1/teams/{writers}/members/mona"}
+    changes: {members: 1}
+  delete_repository:
+    title: {ar: حذف مستودع, en: Delete a repository}
+    request: {method: DELETE, path: "/api/v1/repos/{company}/{id}"}
+    changes: {repositories: 1}
+  create_repository:
+    title: {ar: إنشاء مستودع, en: Create a repository}
+    request: {method: POST, path: "/api/v1/orgs/{company}/repos", body: {name: "{id}", private: true, auto_init: true}}
+    changes: {repositories: 1}
+  open_to_all:
+    title: {ar: جعل المستودع عامًا, en: Make the repository public}
+    request: {method: PATCH, path: "/api/v1/repos/{company}/{repo}", body: {private: false}}
+    changes: {repositories: 1}
+
+matrix:
+  title: {ar: "من يستطيع أن يفعل ماذا؟", en: "Who can do what?"}
+  actors:
+    - {id: owner, title: {ar: مالك المؤسسة, en: Owner of the organisation}}
+    - {id: writer, title: {ar: صلاحية كتابة, en: Write permission}}
+    - {id: reader, title: {ar: صلاحية قراءة, en: Read permission}}
+    - {id: outsider, title: {ar: عضو في المؤسسة الأخرى, en: Member of the other organisation}}
+    - {id: nobody, title: {ar: دون تسجيل دخول, en: Not signed in}}
+  companies:
+    red: {owner: olga, writer: will, reader: rita, outsider: beth, nobody: null}
+    blue: {owner: bob, writer: beth, reader: mona, outsider: will, nobody: null}
+  rows:
+    read_file: {do: read_file, on: file, expect: {owner: allowed, writer: allowed, reader: allowed, outsider: hidden, nobody: hidden}}
+    read_issue: {do: read_issue, on: issue, expect: {owner: allowed, writer: allowed, reader: allowed, outsider: hidden, nobody: hidden}}
+    open_issue: {do: open_issue, expect: {owner: allowed, writer: allowed, reader: allowed, outsider: hidden, nobody: hidden}}
+    edit_issue: {do: edit_issue, on: issue, expect: {owner: allowed, writer: allowed, reader: refused, outsider: hidden, nobody: hidden}}
+    add_file: {do: add_file, expect: {owner: allowed, writer: allowed, reader: refused, outsider: hidden, nobody: hidden}}
+    change_settings: {do: change_settings, expect: {owner: allowed, writer: refused, reader: refused, outsider: hidden, nobody: hidden}}
+    # Only its own members and the owners see who is in a team. Somebody of the same organisation is told so.
+    see_members: {do: see_members, on: team, expect: {owner: allowed, writer: refused, reader: allowed, outsider: hidden, nobody: hidden}}
+
+scenarios:
+  withdrawn:
+    title: {ar: سُحبت صلاحيتها أثناء العمل, en: Taken out during her work}
+    question:
+      ar: تعمل منى في مؤسستين. أخرجتها مالكة إحداهما، ورمز دخولها ما زال صالحًا. إلى أين يصل؟
+      en: Mona works in two organisations. The owner of one takes her out, and her token is still valid. How far does it reach?
+    steps:
+      - {as: mona, do: edit_issue, on: red.issue, expect: allowed, note: {ar: منى تعمل في red, en: Mona works in red}}
+      - {as: olga, do: remove_mona, on: red.team, expect: allowed, leaves: {mona: red}, note: {ar: أولغا تخرجها, en: Olga takes her out}}
+      - {as: mona, do: read_file, on: red.file, expect: hidden, note: {ar: الملف نفسه بالرمز نفسه, en: The same file with the same token}}
+      - {as: mona, do: edit_issue, on: red.issue, expect: hidden, note: {ar: البلاغ الذي عدّلته قبل قليل, en: The issue she changed a moment ago}}
+      - {as: mona, do: read_file, on: blue.file, expect: allowed, note: {ar: عملها في blue مستمر, en: Her work in blue goes on}}
+      - {as: olga, do: return_mona, on: red.team, expect: allowed, returns: {mona: red}, note: {ar: أولغا تعيدها, en: Olga puts her back}}
+      - {as: mona, do: read_file, on: red.file, expect: allowed, note: {ar: وصولها عاد, en: Her access is back}}
+
+  more-rights:
+    title: {ar: تطلب صلاحية أكثر مما لها, en: Asking for more than one has}
+    question:
+      ar: تحاول ريتا، ولها صلاحية القراءة فقط، أن تضيف نفسها إلى فريق الكتابة. وهل يستطيع ذلك من له صلاحية الكتابة؟
+      en: Rita may only read, and tries to put herself into the team that may write. And can somebody with write permission do it for her?
+    steps:
+      - {as: rita, do: promote_rita, on: red.team, expect: refused, note: {ar: ريتا تضيف نفسها, en: Rita adds herself}}
+      - {as: will, do: promote_rita, on: red.team, expect: refused, note: {ar: ويل يضيفها, en: Will adds her}}
+      - {as: bob, do: promote_rita, on: red.team, expect: hidden, note: {ar: مالك المؤسسة الأخرى يضيفها, en: The owner of the other organisation adds her}}
+      - {as: rita, do: read_file, on: red.file, expect: allowed, note: {ar: جلسة ريتا صالحة, en: Rita is signed in}}
+      - {as: olga, do: promote_rita, on: red.team, expect: allowed, note: {ar: المالكة تضيفها, en: The owner adds her}}
+      - {as: rita, do: edit_issue, on: red.issue, expect: allowed, note: {ar: الآن تستطيع التعديل, en: Now she can change an issue}}
+      - {as: olga, do: demote_rita, on: red.team, expect: allowed, note: {ar: المالكة تخرجها, en: The owner takes her out again}}
+      - {as: rita, do: edit_issue, on: red.issue, expect: refused, note: {ar: ورجعت إلى القراءة, en: And she is back to reading}}
+
+  under-ones-own-address:
+    title: {ar: سجل مؤسسة أخرى تحت عنوان مؤسستي, en: Another organisation’s record under one’s own address}
+    question:
+      ar: ماذا يحدث إذا طُلب مستودع blue تحت عنوان red؟
+      en: What happens if somebody asks for a repository of blue under the address of red?
+    steps:
+      - {as: will, do: read_file, on: red.file, with: {repo: "@blue.home"}, expect: hidden, note: {ar: مستودع blue تحت عنوان red, en: The repository of blue under the address of red}}
+      - {as: will, do: read_file, on: blue.file, expect: hidden, note: {ar: وتحت عنوانه الصحيح, en: And under its own address}}
+      - {as: bob, do: read_file, on: blue.file, expect: allowed, note: {ar: المستودع موجود, en: It is there}}
+
+  owner-only:
+    title: {ar: ما هو للمالك وحده, en: What is for the owner alone}
+    question:
+      ar: هل يستطيع من له صلاحية الكتابة أن يجعل مستودعًا عامًا أو يحذفه؟
+      en: Can somebody with write permission make a repository public, or delete it?
+    steps:
+      - {as: will, do: open_to_all, on: red.spare, expect: refused, note: {ar: ويل يجعله عامًا, en: Will makes it public}}
+      - {as: will, do: delete_repository, on: red.spare, expect: refused, note: {ar: ويل يحذفه, en: Will deletes it}}
+      - {as: bob, do: delete_repository, on: red.spare, expect: hidden, note: {ar: مالك المؤسسة الأخرى يحذفه, en: The owner of the other organisation deletes it}}
+      - {as: will, do: read_file, on: red.file, expect: allowed, note: {ar: جلسة ويل صالحة, en: Will is signed in}}
+      - {as: bob, do: read_file, on: blue.file, expect: allowed, note: {ar: جلسة بوب صالحة, en: Bob is signed in}}
+      - {as: olga, do: delete_repository, on: red.spare, expect: allowed, note: {ar: المالكة تحذفه, en: The owner deletes it}}
+      - {as: olga, do: create_repository, on: red.spare, expect: allowed, note: {ar: وتنشئه من جديد للفحص القادم, en: And makes it again for the next run}}
+
+# The number of an issue starts again in every repository. So a row is named by the organisation, the repository and the number,
+# and "row" above says which one belongs to a record.
+storage:
+  url: "${GITEA_DATABASE_URL}"
+  tables:
+    repositories: SELECT concat_ws('/', owner_name, name), owner_name, concat_ws(' ', name, description, is_private) FROM repository
+    issues: >-
+      SELECT concat_ws('/', r.owner_name, r.name, i.index), r.owner_name, concat_ws(' ', i.name, i.content, i.is_closed) FROM issue i JOIN repository r ON r.id = i.repo_id
+    members: >-
+      SELECT t.id, u.name, concat_ws(' ', t.team_id, t.uid) FROM team_user t JOIN "user" u ON u.id = t.org_id
+
+requirements:
+  "8.2.1":
+    level: 1
+    title: {ar: كل عملية تحتاج إلى صلاحية صريحة, en: Every operation needs an explicit permission}
+    checked_by: [matrix.open_issue, matrix.edit_issue, matrix.add_file, matrix.change_settings, owner-only]
+  "8.2.2":
+    level: 1
+    title: {ar: الوصول إلى أي سجل يحتاج إلى صلاحية على السجل نفسه, en: Every record needs a permission for that record}
+    checked_by: [matrix.read_file, matrix.read_issue, under-ones-own-address]
+  "8.3.2":
+    level: 3
+    title: {ar: تغيير الصلاحية يسري فورًا, en: A change of permissions takes effect at once}
+    checked_by: [withdrawn, more-rights]
+
+scope:
+  - ar: فُحصت مؤسستان خاصتان عبر واجهة Gitea البرمجية (API). لم تُفحص صفحات الموقع، ولا الوصول عبر git وSSH، ولا الحزم والإجراءات والويكي.
+    en: Two private organisations were checked through Gitea’s API. The pages of the site, access with git and SSH, packages, actions and the wiki were not.
+  - ar: عمل Gitea على هذا الحاسوب وحده، وفيه أشخاص ومشاريع وهمية.
+    en: Gitea ran on this computer alone, with invented people and projects.

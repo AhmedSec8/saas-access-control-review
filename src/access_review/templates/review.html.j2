@@ -47,7 +47,7 @@
 
 {% if policy.matrix %}
 <h2>{{ t.words(policy.matrix.title) }}</h2>
-<p>{{ t('matrix.help') }}{% if run.database and (policy.lab or policy.reset) %} {{ t('matrix.fresh') }}{% endif %}</p>
+<p>{{ t('matrix.help') }}{% if run.database %} {{ t('matrix.fresh' if policy.lab or policy.reset else 'matrix.as_found') }}{% endif %}</p>
 <table class="matrix">
 <thead><tr><th>{{ t('matrix.operation') }}</th>{% for actor in policy.matrix.actors %}<th>{{ t.words(actor.title) }}</th>{% endfor %}</tr></thead>
 <tbody>

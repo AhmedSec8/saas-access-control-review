@@ -344,6 +344,14 @@ def test_a_hidden_record_is_compared_with_one_that_does_not_exist(notes: Policy,
     assert (seen.compared, seen.like_unknown) == (True, same)
 
 
+def test_a_short_identifier_that_also_stands_in_an_address_is_no_difference(notes: Policy) -> None:
+    """Gitea names its own address in every refusal, and there the 1 of 127.0.0.1 is no answer to a question for issue 1."""
+    notes = notes.model_copy(update={"objects": {**notes.objects, "blue.note": {**notes.objects["blue.note"], "id": "1"}}})
+    made = connector(notes, lambda request: httpx.Response(404, json={"message": "Not Found", "url": "http://127.0.0.1:3000/api"}))
+    assert made.call("ana", "read", "blue.note", {}, 0).like_unknown is True
+    made.close()
+
+
 def test_a_header_can_give_a_hidden_record_away(notes: Policy) -> None:
     def answer(request: httpx.Request) -> httpx.Response:
         headers = {"X-Reason": "other-team"} if request.url.path.endswith("/2") else {}

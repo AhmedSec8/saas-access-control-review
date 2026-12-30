@@ -24,7 +24,7 @@ from access_review import connector as connectors
 from access_review.cli import DATABASE, main, printable
 from access_review.connector import Connector, Objects
 from access_review.evaluate import Context, judge_step, open_run
-from access_review.policy import Outcome, Policy, PolicyError, from_environment
+from access_review.policy import Outcome, Policy, PolicyError, Request, from_environment
 from access_review.record import Answer, Run, StepResult, Verdict
 from access_review.report import access_verdict, render
 from access_review.runner import Runner, review
@@ -353,6 +353,81 @@ def test_a_setting_that_the_reset_forgets_is_noticed(shelf: Any) -> None:
         data["storage"]["not_reset"] = ["settings"]
 
     assert "then" not in found(shelf("forgets a setting", change=and_say_so))
+
+
+def test_an_app_without_a_reset_can_be_reviewed(shelf: Any) -> None:
+    """Hardly any app that others have written has one. Each check then compares with what it found."""
+
+    def leave_out(data: dict[str, Any]) -> None:
+        del data["reset"]
+
+    policy = shelf(change=leave_out)
+    run = review(policy, "")
+    assert {case.verdict for case in run.cases} == {Verdict.PASS}
+    assert "was not put back between the checks" in render(run, ("en",))
+    assert "was put back to its start" in render(review(shelf(), ""), ("en",))
+    # And what must not happen is still seen.
+    assert found(shelf("takes the wrong one", change=leave_out)) == {"write/red/owner": ("FAIL", ["other_record"])}
+
+
+def test_identifiers_can_come_from_the_environment(shelf: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    def from_outside(data: dict[str, Any]) -> None:
+        data["objects"]["red.note"]["id"] = "${RED_NOTE}"
+
+    monkeypatch.setenv("RED_NOTE", "1")
+    assert found(shelf(change=from_outside)) == {}
+    monkeypatch.delenv("RED_NOTE")
+    with pytest.raises(PolicyError, match=r"objects\.red\.note: The environment has no RED_NOTE"):
+        review(shelf(change=from_outside), "")
+
+
+def test_a_record_that_the_store_keeps_under_another_key(shelf: Any) -> None:
+    """As with an issue that is number 1 of its project, and has some other number in the table of all issues."""
+
+    def under(row: str | None) -> Any:
+        def change(data: dict[str, Any]) -> None:
+            data["storage"]["tables"]["notes"] = "SELECT team || '/' || id, team, text FROM notes"
+            if row:
+                data["objects"]["red.note"]["row"] = row
+
+        return change
+
+    def write(policy: Policy) -> Any:
+        case = next(case for case in review(policy, "").cases if case.id == "write/red/owner")
+        return case.verdict, case.steps[0].answers[0].hit
+
+    assert write(shelf(change=under("red/1"))) == (Verdict.PASS, True)
+    assert write(shelf("takes the wrong one", change=under("red/1"))) == (Verdict.FAIL, False)
+    assert write(shelf("takes the wrong one", change=under(None)))[1] is None  # nothing says which row it is
+
+
+PROJECTS = {
+    "red": {"company": "red", "repo": "plans"},
+    "red.issue": {"company": "red", "id": "1", "repo": "plans"},
+    "blue": {"company": "blue", "repo": "drafts"},
+    "blue.home": {"company": "blue", "id": "drafts"},
+    "blue.issue": {"company": "blue", "id": "1", "repo": "drafts"},
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "on", "extra", "target"),
+    [
+        ("/{company}/{repo}/issues/{id}", "red.issue", {}, "red.issue"),
+        ("/{company}/{repo}/issues/{id}", "blue.issue", {}, "blue.issue"),
+        # Issue 1 of the other project, under one's own address: the other project is what this step is after.
+        ("/{company}/{repo}/issues/{id}", "red.issue", {"repo": "@blue.home"}, "blue.issue"),
+        # Nothing says of which project. Then it is neither, and what was seen of one is no evidence for the other.
+        ("/issues/{id}", "red.issue", {}, "1"),
+        # A new record has an identifier that nobody has seen. What has to be there is the place that it goes into.
+        ("/{company}/{repo}/files/{key}", "blue", {}, "blue.home"),
+        ("/{company}/files/{key}", "red", {}, "red"),
+    ],
+)
+def test_which_record_a_request_is_after(path: str, on: str, extra: dict[str, Any], target: str) -> None:
+    objects = Objects(PROJECTS, {})
+    values = {"key": "new", "text": "", **objects.values(on, extra)}
+    assert objects.target(Request(method="GET", path=path), values, extra) == target
 
 
 def test_a_database_that_could_not_be_read_is_not_back_at_its_start(shelf: Any, monkeypatch: pytest.MonkeyPatch) -> None:

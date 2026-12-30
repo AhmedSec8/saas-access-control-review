@@ -43,9 +43,22 @@ access-review demo --open
 
 [A report from a real run](https://ahmedsec8.github.io/reports/saas-orders.html#en) opens in your browser. The same file is in [`docs/sample-report.html`](docs/sample-report.html).
 
-## On an app that somebody else wrote
+## On apps that others wrote
 
-A review that only ever looks at its own app proves little. So it also runs on [VAmPI](https://github.com/erev0s/VAmPI), a public training API with known mistakes and a switch that corrects most of them:
+A review that only ever looks at its own app proves little.
+
+**An app that companies use.** [Gitea](https://about.gitea.com) keeps the code of many companies, with organisations, teams and private repositories. The review checks an unchanged Gitea 29 with two organisations against [Gitea’s own page about permissions](https://docs.gitea.com/usage/permissions): 74 checks, all passed. Then it changes one setting at a time, as an owner could with two clicks, and runs again:
+
+| Change in Gitea | Checks that no longer pass |
+|---|---|
+| Somebody of the other organisation is put into the team that may read | 7 |
+| The team that may read is allowed to write issues | 2 |
+| The team that may read loses the code | 2 |
+| The organisation and its repository are opened to everybody | 17 |
+
+[Open the report](https://ahmedsec8.github.io/reports/saas-gitea.html#en), or see [the policy and how to repeat it](examples/gitea).
+
+**An app with known mistakes.** [VAmPI](https://github.com/erev0s/VAmPI) is a public training API with a switch that corrects most of them:
 
 | | With its mistakes | Corrected mode |
 |---|---|---|
@@ -54,7 +67,7 @@ A review that only ever looks at its own app proves little. So it also runs on [
 | Whoever registers can make themselves an administrator | **found** | passed |
 | One address shows all users with their passwords | **found** | **found**, it is still there |
 
-These are the four mistakes about permissions in VAmPI's own list. The review also found one that is not in it: a change of somebody else's e-mail address is answered with success and changes one's own. [Open the report](https://ahmedsec8.github.io/reports/saas-vampi.html#en), or see [the policy, all results and how to repeat it](examples/vampi). The same run is part of the tests on every push.
+These are the four mistakes about permissions in VAmPI's own list. The review also found one that is not in it: a change of somebody else's e-mail address is answered with success and changes one's own. [Open the report](https://ahmedsec8.github.io/reports/saas-vampi.html#en), or see [the policy, all results and how to repeat it](examples/vampi). Both apps are part of the tests on every push.
 
 ## What it checks
 
@@ -91,7 +104,7 @@ rows:
 access-review run --policy my-app.yaml
 ```
 
-The app can be written in anything that speaks HTTP: a JSON API, or pages with forms, a login page and a CSRF token as in Django. If it stores its data in PostgreSQL or SQLite, the review can also see what a request really changed. [`examples/notes-app`](examples/notes-app) is a small complete example, [`examples/vampi`](examples/vampi) a larger one, and [docs/OWN-APP.md](docs/OWN-APP.md) explains every part of the file.
+The app can be written in anything that speaks HTTP: a JSON API, or pages with forms, a login page and a CSRF token as in Django. If it stores its data in PostgreSQL or SQLite, the review can also see what a request really changed. [`examples/notes-app`](examples/notes-app) is a small complete example, [`examples/gitea`](examples/gitea) one for an app that has no test setting of its own, and [docs/OWN-APP.md](docs/OWN-APP.md) explains every part of the file.
 
 A policy can name an app on your own computer. For any other address it must say who allowed the review.
 

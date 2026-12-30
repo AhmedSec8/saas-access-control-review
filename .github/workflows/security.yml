@@ -1,0 +1,39 @@
+# Looks for secrets in the whole history, unsafe settings in the workflows, and
+# known vulnerabilities in the locked packages. On every push, and once
+# a week, because new ones become known without a change here.
+name: security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+      - name: Secrets in the whole history (gitleaks)
+        run: >-
+          docker run --rm --volume "$PWD:/repo:ro"
+          zricethezav/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git /repo --config /repo/.gitleaks.toml --redact --no-banner
+      - name: Settings of the workflows (zizmor)
+        run: uvx zizmor==1.34.0 --offline --min-severity medium .github/workflows
+      - name: Known vulnerabilities in the locked packages (pip-audit)
+        run: |
+          uv export --frozen --no-emit-project --all-groups --format requirements-txt --quiet > "$RUNNER_TEMP/locked.txt"
+          uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/locked.txt" --disable-pip --require-hashes

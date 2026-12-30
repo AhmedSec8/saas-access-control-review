@@ -95,7 +95,10 @@ class Runner:
         picture = self.picture()
         if self.store is None:
             return []
-        return ["?"] if picture is None else self.store.left_over(picture)
+        if picture is None:
+            return ["?"]
+        # Without a reset there is no start to go back to. Every check then compares with what it found.
+        return self.store.left_over(picture) if self.lab or self.policy.reset else []
 
     def picture(self) -> Picture | None:
         if self.store is None:
@@ -144,7 +147,7 @@ class Runner:
 
     def _target(self, do: str, on: str, extra: dict[str, Any]) -> str:
         values = {**dict.fromkeys(MADE_UP, ""), **self.objects.values(on, extra)}
-        return self.objects.target(self.policy.operations[do].request, values)
+        return self.objects.target(self.policy.operations[do].request, values, extra)
 
     def _ask_a_witness(self, step: StepResult) -> None:
         """If the store cannot tell whether a hidden record is there, somebody who may open it does so at once."""

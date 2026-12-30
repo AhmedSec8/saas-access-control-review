@@ -1,0 +1,7 @@
+# What gitleaks looks for: its own rules, but for the test values named here.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up keys in the tests of what the report hides."
+paths = ['''^tests/test_findings\.py$''']
