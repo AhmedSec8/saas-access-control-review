@@ -56,6 +56,7 @@ class Site:
 def main() -> None:
     if "--stop" in sys.argv:
         compose("down", "--volumes")
+        (HERE / "review.env").unlink(missing_ok=True)
         return
     compose("up", "--detach", "--wait")
     for _ in range(120):
